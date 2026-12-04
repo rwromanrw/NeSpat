@@ -262,46 +262,67 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     // MARK: Действия пользователя
 
     func toggle(_ on: Bool) {
+        runSleepChange(disable: on, followUp: on ? .toggleOn : .toggleOff)
+    }
+
+    /// Явно вернуть обычный сон (в том числе чужой флаг).
+    func forceRestoreSleep() {
+        runSleepChange(disable: false, followUp: .restore)
+    }
+
+    private enum SleepFollowUp: Sendable {
+        case toggleOn
+        case toggleOff
+        case restore
+        case quit
+    }
+
+    /// pmset и диалог пароля не в потоке окна: иначе панель замирает на время ожидания.
+    private func runSleepChange(disable: Bool, followUp: SleepFollowUp) {
         guard !busy else { return }
         busy = true
-        defer { busy = false }
-        if on {
-            let outcome = SleepControl.setSleepDisabled(true)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome = SleepControl.setSleepDisabled(disable)
+            if disable, outcome == .confirmed, PowerInfo.lidClosed() == true {
+                SleepControl.displaysleepnow()
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.applySleep(outcome, followUp: followUp)
+                self.busy = false
+                self.tick()
+            }
+        }
+    }
+
+    private func applySleep(_ outcome: SleepControl.Outcome, followUp: SleepFollowUp) {
+        switch followUp {
+        case .toggleOn:
             switch outcome {
             case .confirmed:
                 session.owned = true
                 session.pid = getpid()
                 session.until = duration.seconds.map { Date().addingTimeInterval($0) }
                 session.lastReason = nil
-                // «Прошлый раз под крышкой» не трогаем — сброс только при следующем закрытии крышки.
                 SessionStore.save(session)
                 if PowerInfo.lidClosed() == true {
                     beginLidAwake()
-                    SleepControl.displaysleepnow()
                     lastLid = true
                 }
             case .notConfirmed, .canceled:
                 session.owned = false
                 SessionStore.save(session)
             }
-        } else {
-            // Выключаем: нашу сессию всегда; чужой флаг — только явной кнопкой
-            let outcome = SleepControl.setSleepDisabled(false)
+        case .toggleOff:
             if outcome == .confirmed || outcome == .notConfirmed {
                 endSession(reason: nil)
             }
+        case .restore:
+            endSession(reason: nil)
+        case .quit:
+            endSession(reason: nil)
+            NSApp.terminate(nil)
         }
-        tick()
-    }
-
-    /// Явно вернуть обычный сон (в том числе чужой флаг).
-    func forceRestoreSleep() {
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
-        SleepControl.setSleepDisabled(false)
-        endSession(reason: nil)
-        tick()
     }
 
     func setLaunchAtLogin(_ on: Bool) {
@@ -325,13 +346,11 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     }
 
     func quit() {
-        if session.owned {
-            SleepControl.setSleepDisabled(false)
-            endSession(reason: nil)
-        }
-        DispatchQueue.main.async {
+        guard session.owned else {
             NSApp.terminate(nil)
+            return
         }
+        runSleepChange(disable: false, followUp: .quit)
     }
 
     // MARK: Внутреннее

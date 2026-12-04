@@ -100,6 +100,11 @@ enum MenuBarCup {
 struct PanelView: View {
     @ObservedObject var model: AppModel
 
+    /// Два кегля на всю панель: основной текст и подпись. Без смеси 11/13/semibold где попало.
+    private let bodyFont = Font.system(size: 13, weight: .regular)
+    private let titleFont = Font.system(size: 13, weight: .semibold)
+    private let captionFont = Font.system(size: 12, weight: .regular)
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -113,9 +118,8 @@ struct PanelView: View {
             footer
         }
         .padding(.vertical, 8)
-        .frame(width: 300)
-        // Явно системный шрифт Apple (SF Pro) — чтобы кириллица не уходила в fallback.
-        .font(.system(size: 13))
+        .frame(width: 312)
+        .font(bodyFont)
     }
 
     private var thinDivider: some View {
@@ -128,23 +132,19 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center) {
                 Text("Не спать")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(titleFont)
                 Spacer(minLength: 8)
                 if model.canTurnOff {
-                    Button("Выключить") { model.toggle(false) }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 13))
+                    panelButton("Выключить") { model.toggle(false) }
                         .disabled(model.busy)
                 }
             }
             Text(statusText)
-                .font(.system(size: 11))
+                .font(captionFont)
                 .foregroundStyle(statusColor)
                 .fixedSize(horizontal: false, vertical: true)
             if model.status == .foreign {
-                Button("Вернуть обычный сон") { model.forceRestoreSleep() }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11))
+                panelButton("Вернуть обычный сон") { model.forceRestoreSleep() }
                     .padding(.top, 2)
                     .disabled(model.busy)
             }
@@ -182,39 +182,50 @@ struct PanelView: View {
     // MARK: Длительность
 
     private var durationBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Длительность")
-                    .font(.system(size: 11))
+                    .font(captionFont)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 if model.canExtendOneHour {
-                    Button("Еще +1 ч") { model.extendOneHour() }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 11))
+                    panelButton("Еще +1 ч") { model.extendOneHour() }
+                        .disabled(model.busy)
                 }
             }
-            // Кнопки, не Picker: повторный клик по тому же сроку тоже включает/перезапускает.
-            HStack(spacing: 4) {
+            // Крупные одинаковые сегменты: легче попасть курсором, повторный клик тоже срабатывает.
+            HStack(spacing: 6) {
                 ForEach(model.durations) { d in
                     Button {
                         model.setDuration(d)
                     } label: {
                         Text(d.rawValue)
-                            .font(.system(size: 11, weight: model.duration == d ? .semibold : .regular))
+                            .font(bodyFont)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
+                            .frame(height: 32)
+                            .contentShape(Rectangle())
                             .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(model.duration == d ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06))
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(model.duration == d ? Color.primary.opacity(0.16) : Color.primary.opacity(0.07))
                             )
                     }
                     .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
                     .disabled(model.busy)
                 }
             }
         }
         .padding(.horizontal, 14)
+    }
+
+    /// Все текстовые действия панели: тот же кегль и цвет.
+    private func panelButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.borderless)
+            .font(bodyFont)
+            .foregroundStyle(.primary)
     }
 
     // MARK: Метрики
@@ -255,13 +266,13 @@ struct PanelView: View {
                             ? "Под крышкой без сна"
                             : "Прошлый раз под крышкой"
                         Text("\(prefix): \(Fmt.duration(lidAwake))")
-                            .font(.system(size: 11))
+                            .font(captionFont)
                             .foregroundStyle(.primary.opacity(0.75))
                             .lineLimit(2)
                     }
                     if let reason = model.lastReason {
                         Text(reason)
-                            .font(.system(size: 11))
+                            .font(captionFont)
                             .foregroundStyle(.primary.opacity(0.75))
                             .lineLimit(2)
                     }
@@ -279,11 +290,11 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(label)
-                    .font(.system(size: 13, weight: .regular))
+                    .font(bodyFont)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Text(value)
-                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                    .font(bodyFont.monospacedDigit())
                     .foregroundStyle(.primary)
             }
             if let fraction {
@@ -383,7 +394,7 @@ struct PanelView: View {
             Spacer()
             Button(action: { model.openActivityMonitor() }) {
                 Label("Мониторинг системы", systemImage: "activity")
-                    .font(.system(size: 13))
+                    .font(bodyFont)
             }
             .buttonStyle(.borderless)
             .foregroundStyle(.primary)
@@ -400,17 +411,14 @@ struct PanelView: View {
                 get: { model.launchAtLogin },
                 set: { model.setLaunchAtLogin($0) }
             ))
-            .font(.system(size: 13))
+            .font(bodyFont)
             .toggleStyle(.checkbox)
-            .controlSize(.small)
+            .controlSize(.regular)
             .tint(.accentColor)
 
             Spacer(minLength: 8)
 
-            Button("Выход") { model.quit() }
-                .buttonStyle(.borderless)
-                .font(.system(size: 13))
-                .foregroundStyle(.primary)
+            panelButton("Выход") { model.quit() }
                 .keyboardShortcut("q")
         }
         .padding(.horizontal, 14)

@@ -22,6 +22,8 @@ if [[ -f Resources/AppIcon.icns ]]; then
     cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
 
+# Сначала убрать xattr: иначе codesign падает с «resource fork … not allowed».
+xattr -cr "$APP" 2>/dev/null || true
 codesign --force --deep -s - "$APP"
 xattr -cr "$APP" 2>/dev/null || true
 

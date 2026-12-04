@@ -140,9 +140,12 @@ enum TemperatureReader {
         sensors()
     }
 
+    /// Один HID-клиент на все замеры: создавать его каждые 5 с заметно подвисает окно.
+    /// Пишется только из замеров температуры, без параллельного доступа.
+    nonisolated(unsafe) private static var hidClient: OpaquePointer?
+
     private static func sensors() -> [(name: String, value: Double)] {
-        guard let create: ClientCreate = symbol("IOHIDEventSystemClientCreate", as: ClientCreate.self),
-              let setMatching: ClientSetMatching = symbol("IOHIDEventSystemClientSetMatching", as: ClientSetMatching.self),
+        guard let setMatching: ClientSetMatching = symbol("IOHIDEventSystemClientSetMatching", as: ClientSetMatching.self),
               let copyServices: ClientCopyServices = symbol("IOHIDEventSystemClientCopyServices", as: ClientCopyServices.self),
               let copyEvent: ServiceCopyEvent = symbol("IOHIDServiceClientCopyEvent", as: ServiceCopyEvent.self),
               let getFloat: EventGetFloat = symbol("IOHIDEventGetFloatValue", as: EventGetFloat.self),
@@ -150,14 +153,7 @@ enum TemperatureReader {
               let release: ReleaseFn = symbol("CFRelease", as: ReleaseFn.self)
         else { return [] }
 
-        guard let client = create(kCFAllocatorDefault) else { return [] }
-        defer { release(client) }
-
-        let matching = [
-            "PrimaryUsagePage": 0xFF00,
-            "PrimaryUsage": 5
-        ] as CFDictionary
-        _ = setMatching(client, matching)
+        guard let client = hidClient ?? makeHIDClient(setMatching) else { return [] }
 
         guard let services = copyServices(client) else { return [] }
         defer { release(services) }
@@ -179,5 +175,17 @@ enum TemperatureReader {
             result.append((name, value))
         }
         return result
+    }
+
+    private static func makeHIDClient(_ setMatching: ClientSetMatching) -> OpaquePointer? {
+        guard let create: ClientCreate = symbol("IOHIDEventSystemClientCreate", as: ClientCreate.self),
+              let client = create(kCFAllocatorDefault) else { return nil }
+        let matching = [
+            "PrimaryUsagePage": 0xFF00,
+            "PrimaryUsage": 5
+        ] as CFDictionary
+        _ = setMatching(client, matching)
+        hidClient = client
+        return client
     }
 }
