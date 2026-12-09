@@ -2,6 +2,19 @@ import Foundation
 
 // MARK: - Пути
 
+enum Prefs {
+    private static let timerWarnKey = "timerWarnEnabled"
+
+    /// Уведомление за 5 минут до конца таймера. По умолчанию включено.
+    static var timerWarnEnabled: Bool {
+        get {
+            guard UserDefaults.standard.object(forKey: timerWarnKey) != nil else { return true }
+            return UserDefaults.standard.bool(forKey: timerWarnKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: timerWarnKey) }
+    }
+}
+
 enum Paths {
     static var supportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

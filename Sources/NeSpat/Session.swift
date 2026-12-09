@@ -19,6 +19,8 @@ struct Session: Codable, Equatable {
     var lidHeartbeatAt: Date?
     /// Итог последнего замера: сколько секунд реально не спал под крышкой.
     var lastLidAwakeSeconds: TimeInterval?
+    /// Уже показали уведомление «осталось меньше 5 минут» для текущего дедлайна.
+    var timerWarnSent: Bool = false
 }
 
 enum SessionStore {

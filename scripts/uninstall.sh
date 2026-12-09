@@ -20,7 +20,7 @@ rm -rf "$SCRIPT_DIR/../build/NeSpat.app"
 echo "== Правило sudoers =="
 if [[ -f /etc/sudoers.d/ne-spat ]]; then
     sudo rm -f /etc/sudoers.d/ne-spat
-    echo "удалено /etc/sudoers.d/ne-spat (остаток старой схемы)"
+    echo "удалено /etc/sudoers.d/ne-spat"
 else
     echo "нет (пароль вводится в системном диалоге)"
 fi

@@ -99,13 +99,46 @@ enum MenuBarCup {
 
 struct PanelView: View {
     @ObservedObject var model: AppModel
+    @State private var showSettings = false
+    @State private var openHelp: SettingsHelp?
 
-    /// Два кегля на всю панель: основной текст и подпись. Без смеси 11/13/semibold где попало.
-    private let bodyFont = Font.system(size: 13, weight: .regular)
-    private let titleFont = Font.system(size: 13, weight: .semibold)
-    private let captionFont = Font.system(size: 12, weight: .regular)
+    /// Системная иерархия: название чуть заметнее, остальное regular.
+    private let titleFont = Font.body.weight(.medium)
+    private let bodyFont = Font.body
+    private let captionFont = Font.caption
+    private let hPad: CGFloat = 16
+    private let chipHeight: CGFloat = 28
+
+    private enum SettingsHelp: String, Identifiable {
+        case timerWarn, watchdog, rights
+        var id: String { rawValue }
+
+        var text: String {
+            switch self {
+            case .timerWarn:
+                return "За 5 минут до конца таймера macOS покажет уведомление. Продлить можно кнопкой «Еще +1 ч»."
+            case .watchdog:
+                return "Страховка: если приложение упало, а режим еще включен, сторож вернет обычный сон. Это не автозапуск приложения. В объектах входа macOS может появиться вторая строка NeSpat."
+            case .rights:
+                return "Один раз пароль администратора. Дальше включение и выключение режима без диалога. Правило только для команды pmset disablesleep."
+            }
+        }
+    }
 
     var body: some View {
+        Group {
+            if showSettings {
+                settingsScreen
+            } else {
+                mainScreen
+            }
+        }
+        .padding(.vertical, 10)
+        .frame(width: 320)
+        .font(bodyFont)
+    }
+
+    private var mainScreen: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             thinDivider
@@ -113,27 +146,33 @@ struct PanelView: View {
             thinDivider
             metrics
             thinDivider
-            settings
+            monitoringRow
             thinDivider
-            footer
+            mainFooter
         }
-        .padding(.vertical, 8)
-        .frame(width: 312)
-        .font(bodyFont)
+    }
+
+    private var settingsScreen: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            settingsHeader
+            thinDivider
+            settingsBody
+        }
     }
 
     private var thinDivider: some View {
-        Divider().padding(.horizontal, 14).padding(.vertical, 6)
+        Divider().padding(.horizontal, hPad).padding(.vertical, 8)
     }
 
     // MARK: Шапка
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
                 Text("Не спать")
                     .font(titleFont)
-                Spacer(minLength: 8)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 12)
                 if model.canTurnOff {
                     panelButton("Выключить") { model.toggle(false) }
                         .disabled(model.busy)
@@ -144,16 +183,20 @@ struct PanelView: View {
                 .foregroundStyle(statusColor)
                 .fixedSize(horizontal: false, vertical: true)
             if model.status == .foreign {
-                panelButton("Вернуть обычный сон") { model.forceRestoreSleep() }
-                    .padding(.top, 2)
-                    .disabled(model.busy)
+                quietChipButton("Вернуть обычный сон") {
+                    model.forceRestoreSleep()
+                }
+                .disabled(model.busy)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
+        .padding(.horizontal, hPad)
+        .padding(.top, 2)
     }
 
     private var statusText: String {
+        if model.busy {
+            return "Ждем подтверждения…"
+        }
         switch model.status {
         case .on:
             if let remaining = model.remaining {
@@ -171,11 +214,12 @@ struct PanelView: View {
 
     /// Цвет статуса — системные насыщенные тона, в единой семантике со шкалами.
     private var statusColor: Color {
+        if model.busy { return .secondary }
         switch model.status {
-        case .on: .green
-        case .off: .secondary
-        case .foreign: .yellow
-        case .unknown: .red
+        case .on: return .green
+        case .off: return .secondary
+        case .foreign: return .yellow
+        case .unknown: return .red
         }
     }
 
@@ -187,28 +231,26 @@ struct PanelView: View {
                 Text("Длительность")
                     .font(captionFont)
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
                 if model.canExtendOneHour {
                     panelButton("Еще +1 ч") { model.extendOneHour() }
                         .disabled(model.busy)
                 }
             }
-            // Крупные одинаковые сегменты: легче попасть курсором, повторный клик тоже срабатывает.
             HStack(spacing: 6) {
                 ForEach(model.durations) { d in
                     Button {
                         model.setDuration(d)
                     } label: {
                         Text(d.rawValue)
-                            .font(bodyFont)
+                            .font(.subheadline)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 32)
+                            .frame(height: chipHeight)
                             .contentShape(Rectangle())
                             .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(model.duration == d ? Color.primary.opacity(0.16) : Color.primary.opacity(0.07))
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(model.duration == d ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06))
                             )
                     }
                     .buttonStyle(.plain)
@@ -217,21 +259,40 @@ struct PanelView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, hPad)
     }
 
-    /// Все текстовые действия панели: тот же кегль и цвет.
+    /// Текстовые действия: один кегль, без жирного.
     private func panelButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.borderless)
-            .font(bodyFont)
-            .foregroundStyle(.primary)
+        Button(action: action) {
+            Text(title)
+                .font(bodyFont)
+                .foregroundStyle(.primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Спокойная кнопка-чип на всю ширину (для важного действия вроде «Вернуть сон»).
+    private func quietChipButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity)
+                .frame(height: chipHeight)
+                .contentShape(Rectangle())
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.08))
+                )
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
     }
 
     // MARK: Метрики
 
     private var metrics: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             barRow(
                 "Температура",
                 model.sample.temperatureC.map { "\(Int($0.rounded())) °C" } ?? "—",
@@ -260,41 +321,39 @@ struct PanelView: View {
                 fill: .battery(model.sample.batteryPercent ?? 100)
             )
             if model.lastLidAwakeSeconds != nil || model.lastReason != nil {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     if let lidAwake = model.lastLidAwakeSeconds {
                         let prefix = model.lidAwakeLive
                             ? "Под крышкой без сна"
                             : "Прошлый раз под крышкой"
                         Text("\(prefix): \(Fmt.duration(lidAwake))")
                             .font(captionFont)
-                            .foregroundStyle(.primary.opacity(0.75))
+                            .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
                     if let reason = model.lastReason {
                         Text(reason)
                             .font(captionFont)
-                            .foregroundStyle(.primary.opacity(0.75))
+                            .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
                 }
                 .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, hPad)
     }
 
     /// Единая метрика: подпись + значение + тонкая шкала.
-    /// Честная семантика: длина заливки = значение, цвет = состояние (зелёный/жёлтый/красный),
-    /// как у системного индикатора батареи. Радуги по всей ширине больше нет.
     private func barRow(_ label: String, _ value: String, fraction: CGFloat?, fill: BarFill) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(label)
-                    .font(bodyFont)
+                    .font(captionFont)
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
                 Text(value)
-                    .font(bodyFont.monospacedDigit())
+                    .font(captionFont.monospacedDigit())
                     .foregroundStyle(.primary)
             }
             if let fraction {
@@ -330,7 +389,7 @@ struct PanelView: View {
                         }
                     }
                 }
-                .frame(height: 5)
+                .frame(height: 4)
             }
         }
     }
@@ -387,41 +446,149 @@ struct PanelView: View {
         )
     }
 
-    // MARK: Настройки
+    // MARK: Мониторинг и низ главного
 
-    private var settings: some View {
+    private var monitoringRow: some View {
         HStack {
-            Spacer()
-            Button(action: { model.openActivityMonitor() }) {
-                Label("Мониторинг системы", systemImage: "activity")
-                    .font(bodyFont)
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.primary)
-            Spacer()
+            Spacer(minLength: 0)
+            panelButton("Мониторинг системы") { model.openActivityMonitor() }
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, hPad)
     }
 
-    // MARK: Низ
-
-    private var footer: some View {
+    private var mainFooter: some View {
         HStack(alignment: .center) {
+            panelButton("Настройки") { showSettings = true }
+            Spacer(minLength: 12)
+            panelButton("Выход") { model.quit() }
+        }
+        .padding(.horizontal, hPad)
+        .padding(.bottom, 2)
+        .keyboardShortcut("q", modifiers: .command)
+    }
+
+    // MARK: Экран настроек
+
+    private var settingsHeader: some View {
+        HStack(alignment: .firstTextBaseline) {
+            panelButton("Назад") { showSettings = false }
+            Spacer(minLength: 12)
+            Text("Настройки")
+                .font(titleFont)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 12)
+            Text("Назад")
+                .font(bodyFont)
+                .hidden()
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, hPad)
+        .padding(.top, 2)
+    }
+
+    private var settingsBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
             Toggle("Запускать при входе", isOn: Binding(
                 get: { model.launchAtLogin },
                 set: { model.setLaunchAtLogin($0) }
             ))
             .font(bodyFont)
             .toggleStyle(.checkbox)
-            .controlSize(.regular)
+            .controlSize(.small)
             .tint(.accentColor)
 
-            Spacer(minLength: 8)
+            settingsToggleRow(
+                title: "Уведомление за 5 минут",
+                isOn: Binding(
+                    get: { model.timerWarnEnabled },
+                    set: { model.setTimerWarnEnabled($0) }
+                ),
+                help: .timerWarn
+            )
 
-            panelButton("Выход") { model.quit() }
-                .keyboardShortcut("q")
+            settingsToggleRow(
+                title: "Сторож",
+                isOn: Binding(
+                    get: { model.watchdogInstalled },
+                    set: { model.setWatchdogEnabled($0) }
+                ),
+                help: .watchdog
+            )
+            .disabled(model.busy)
+
+            HStack(alignment: .center, spacing: 6) {
+                Group {
+                    if model.sudoersInstalled {
+                        Text("Права настроены · без пароля")
+                    } else {
+                        Text("Пароль при каждом вкл/выкл")
+                    }
+                }
+                .font(captionFont)
+                .foregroundStyle(.secondary)
+                helpButton(.rights)
+                Spacer(minLength: 12)
+                if model.sudoersInstalled {
+                    panelButton("Убрать права") { model.removeSudoers() }
+                        .disabled(model.busy)
+                } else {
+                    panelButton("Настроить права") { model.installSudoers() }
+                        .disabled(model.busy)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Не спать \(appVersion)")
+                    .font(captionFont)
+                    .foregroundStyle(.secondary)
+                Text("Без сети и телеметрии")
+                    .font(captionFont)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 4)
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 2)
+        .padding(.horizontal, hPad)
+        .padding(.bottom, 4)
+    }
+
+    private var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    }
+
+    private func settingsToggleRow(title: String, isOn: Binding<Bool>, help: SettingsHelp) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            Toggle(title, isOn: isOn)
+                .font(bodyFont)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .tint(.accentColor)
+            helpButton(help)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func helpButton(_ topic: SettingsHelp) -> some View {
+        Button {
+            openHelp = openHelp == topic ? nil : topic
+        } label: {
+            Image(systemName: "info.circle")
+                .font(captionFont)
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .help("Справка")
+        .popover(isPresented: Binding(
+            get: { openHelp == topic },
+            set: { if !$0 { openHelp = nil } }
+        ), arrowEdge: .bottom) {
+            Text(topic.text)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .padding(12)
+                .frame(width: 248, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

@@ -15,10 +15,10 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     }
 
     enum Duration: String, CaseIterable, Identifiable {
-        case none = "Без лимита"
         case h1 = "1 ч"
         case h3 = "3 ч"
         case h8 = "8 ч"
+        case none = "∞"
         case test = "2 мин (тест)"
         var id: String { rawValue }
         var seconds: TimeInterval? {
@@ -47,6 +47,9 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     @Published var lidAwakeLive = false
     @Published var busy = false
     @Published var launchAtLogin = false
+    @Published var sudoersInstalled = false
+    @Published var watchdogInstalled = false
+    @Published var timerWarnEnabled = Prefs.timerWarnEnabled
 
     let testTimerAvailable: Bool
 
@@ -60,8 +63,14 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         session = SessionStore.load()
         adoptSessionOnLaunch()
         launchAtLogin = LoginItem.isEnabled
+        sudoersInstalled = SudoersRights.isInstalled
+        watchdogInstalled = WatchdogAgent.isInstalled
+        timerWarnEnabled = Prefs.timerWarnEnabled
         lastLidAwakeSeconds = session.lastLidAwakeSeconds
         lastReason = session.lastReason
+        if timerWarnEnabled {
+            Notices.requestAuthorizationIfNeeded()
+        }
         tick()
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             self?.tick()
@@ -79,6 +88,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         duration = d
         if status == .on, session.owned {
             session.until = d.seconds.map { Date().addingTimeInterval($0) }
+            session.timerWarnSent = false
             SessionStore.save(session)
             remaining = session.until?.timeIntervalSinceNow
             return
@@ -102,8 +112,62 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         guard session.owned, let until = session.until else { return }
         let base = max(until, Date())
         session.until = base.addingTimeInterval(3600)
+        session.timerWarnSent = false
         SessionStore.save(session)
         remaining = session.until?.timeIntervalSinceNow
+    }
+
+    func installSudoers() {
+        guard !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ok = SudoersRights.install()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.sudoersInstalled = SudoersRights.isInstalled
+                self.busy = false
+                if !ok, !self.sudoersInstalled {
+                    self.lastReason = "Права не установлены (отмена или ошибка)"
+                }
+            }
+        }
+    }
+
+    func removeSudoers() {
+        guard !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = SudoersRights.remove()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.sudoersInstalled = SudoersRights.isInstalled
+                self.busy = false
+            }
+        }
+    }
+
+    func setTimerWarnEnabled(_ on: Bool) {
+        timerWarnEnabled = on
+        Prefs.timerWarnEnabled = on
+        if on {
+            Notices.requestAuthorizationIfNeeded()
+        }
+    }
+
+    func setWatchdogEnabled(_ on: Bool) {
+        guard !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ok = on ? WatchdogAgent.install() : WatchdogAgent.remove()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.watchdogInstalled = WatchdogAgent.isInstalled
+                self.busy = false
+                if on, !ok || !self.watchdogInstalled {
+                    self.lastReason = "Сторож не установлен"
+                }
+            }
+        }
     }
 
     // MARK: Тик
@@ -142,6 +206,13 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                 autoOff("таймер закончился")
                 updateMenuMetrics()
                 return
+            }
+            // Уведомление один раз за текущий дедлайн (если включено в настройках).
+            if timerWarnEnabled,
+               let left = remaining, left > 0, left <= 300, !session.timerWarnSent {
+                session.timerWarnSent = true
+                SessionStore.save(session)
+                Notices.timerFiveMinutesLeft()
             }
         } else {
             remaining = nil
@@ -275,6 +346,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         case toggleOff
         case restore
         case quit
+        case autoOff(String)
     }
 
     /// pmset и диалог пароля не в потоке окна: иначе панель замирает на время ожидания.
@@ -304,6 +376,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                 session.pid = getpid()
                 session.until = duration.seconds.map { Date().addingTimeInterval($0) }
                 session.lastReason = nil
+                session.timerWarnSent = false
                 SessionStore.save(session)
                 if PowerInfo.lidClosed() == true {
                     beginLidAwake()
@@ -322,6 +395,10 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         case .quit:
             endSession(reason: nil)
             NSApp.terminate(nil)
+        case .autoOff(let reason):
+            if outcome == .confirmed || outcome == .notConfirmed {
+                endSession(reason: "Сон возвращён: \(reason)")
+            }
         }
     }
 
@@ -382,10 +459,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     }
 
     private func autoOff(_ reason: String) {
-        let outcome = SleepControl.setSleepDisabled(false)
-        if outcome == .confirmed || outcome == .notConfirmed {
-            endSession(reason: "Сон возвращён: \(reason)")
-        }
+        runSleepChange(disable: false, followUp: .autoOff(reason))
     }
 
     private func endSession(reason: String?) {
@@ -394,6 +468,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         finalizeLidAwake()
         session.owned = false
         session.until = nil
+        session.timerWarnSent = false
         if let reason { session.lastReason = reason }
         SessionStore.save(session)
         remaining = nil

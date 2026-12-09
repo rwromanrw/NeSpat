@@ -1,10 +1,10 @@
 #!/bin/bash
-# Собирает DMG для передачи другим: NeSpat-1.4.dmg
+# Собирает DMG для передачи другим: NeSpat-1.5.dmg
 # Использование: ./scripts/package-dmg.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="1.4"
+VERSION="1.5"
 APP_NAME="NeSpat"
 DMG_NAME="${APP_NAME}-${VERSION}.dmg"
 STAGING="build/dmg-staging"
@@ -26,7 +26,7 @@ cat > "$STAGING/Установка.txt" <<'EOF'
    щелкните правой кнопкой → Открыть → Открыть.
 4. В строке меню появятся температура, CPU и память.
 5. Включение и выключение «Не спать» — macOS спросит пароль администратора
-   (так устроен pmset disablesleep; постоянных sudoers нет).
+   (так устроен pmset disablesleep; по желанию в панели «Настроить права»).
 
 Сторож (опционально, если приложение упало — вернуть сон):
   см. README в исходниках / на GitHub.

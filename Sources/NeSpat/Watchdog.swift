@@ -1,6 +1,81 @@
+import Darwin
 import Foundation
 import IOKit
 import IOKit.ps
+
+// MARK: - Установка LaunchAgent сторожа (без пароля, в доме пользователя)
+
+enum WatchdogAgent {
+    static let label = "local.nespat.watchdog"
+
+    static var plistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(label).plist")
+    }
+
+    static var isInstalled: Bool {
+        FileManager.default.fileExists(atPath: plistURL.path)
+    }
+
+    @discardableResult
+    static func install() -> Bool {
+        guard let bin = Bundle.main.executableURL?.path, FileManager.default.isExecutableFile(atPath: bin) else {
+            return false
+        }
+        let dir = plistURL.deletingLastPathComponent()
+        Paths.ensureDir(dir)
+        let domain = "gui/\(getuid())"
+        _ = Proc.run("/bin/launchctl", ["bootout", "\(domain)/\(label)"])
+
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>Label</key>
+            <string>\(label)</string>
+            <key>ProgramArguments</key>
+            <array>
+                <string>\(xmlEscape(bin))</string>
+                <string>--watchdog</string>
+            </array>
+            <key>RunAtLoad</key>
+            <true/>
+            <key>StartInterval</key>
+            <integer>30</integer>
+            <key>ProcessType</key>
+            <string>Background</string>
+            <key>Nice</key>
+            <integer>10</integer>
+        </dict>
+        </plist>
+        """
+        guard let data = plist.data(using: .utf8) else { return false }
+        do {
+            try data.write(to: plistURL, options: .atomic)
+        } catch {
+            return false
+        }
+        let boot = Proc.run("/bin/launchctl", ["bootstrap", domain, plistURL.path])
+        return boot.ok && isInstalled
+    }
+
+    @discardableResult
+    static func remove() -> Bool {
+        let domain = "gui/\(getuid())"
+        _ = Proc.run("/bin/launchctl", ["bootout", "\(domain)/\(label)"])
+        try? FileManager.default.removeItem(at: plistURL)
+        return !isInstalled
+    }
+
+    private static func xmlEscape(_ s: String) -> String {
+        s
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+}
 
 // MARK: - Сторож: --watchdog (LaunchAgent будит каждые 30 с, один проход и выход)
 
