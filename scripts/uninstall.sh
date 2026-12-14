@@ -10,25 +10,44 @@ SESSION="$HOME/Library/Application Support/NeSpat/session.json"
 OWNED=0
 if [[ -f "$SESSION" ]] && grep -q '"owned":true' "$SESSION" 2>/dev/null; then OWNED=1; fi
 
-sleep_is_enabled() {
-    # SleepDisabled=1 значит сон выключен. Нет строки или 0 — обычный сон.
+# 0 = обычный сон, 1 = сон выключен, 2 = статус не прочитался
+sleep_status() {
     local out
-    out="$(/usr/bin/pmset -g 2>/dev/null || true)"
-    if printf '%s\n' "$out" | /usr/bin/grep -Eq 'SleepDisabled[[:space:]]+1'; then
+    out="$(/usr/sbin/ioreg -n IOPMrootDomain -r -d 1 2>/dev/null || true)"
+    if [[ -z "$out" ]]; then
+        return 2
+    fi
+    if printf '%s\n' "$out" | /usr/bin/grep -Eqi '"SleepDisabled"[[:space:]]*=[[:space:]]*(Yes|true|1)'; then
         return 1
     fi
-    return 0
+    if printf '%s\n' "$out" | /usr/bin/grep -Eqi '"SleepDisabled"[[:space:]]*=[[:space:]]*(No|false|0)'; then
+        return 0
+    fi
+    return 2
 }
 
 echo "== Сон =="
 if [[ $OWNED == 1 || $FORCE_SLEEP == 1 ]]; then
     if sudo -n /usr/bin/pmset -a disablesleep 0 2>/dev/null \
         || sudo /usr/bin/pmset -a disablesleep 0; then
-        if sleep_is_enabled; then
+        set +e
+        sleep_status
+        st=$?
+        set -e
+        if [[ $st -eq 0 ]]; then
             echo "сон возвращен"
-        else
-            echo "Команда прошла, но обычный сон не подтвержден. Удаление остановлено."
+        elif [[ $st -eq 1 ]]; then
+            echo "Команда прошла, но сон все еще выключен. Удаление остановлено."
             echo "Проверьте: sudo /usr/bin/pmset -a disablesleep 0"
+            if [[ $FORCE_SLEEP == 1 ]]; then
+                echo "Потом снова: $0 --force-sleep"
+            else
+                echo "Потом снова: $0"
+            fi
+            exit 1
+        else
+            echo "Не удалось подтвердить статус сна. Удаление остановлено."
+            echo "Проверьте вручную: sudo /usr/bin/pmset -a disablesleep 0"
             if [[ $FORCE_SLEEP == 1 ]]; then
                 echo "Потом снова: $0 --force-sleep"
             else

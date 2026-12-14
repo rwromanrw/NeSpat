@@ -161,6 +161,9 @@ enum Watchdog {
                     if again == .confirmed || PowerInfo.sleepState() == .disabled {
                         Log.watchdog("skip session clear: deadline extended, sleep disabled again")
                     } else {
+                        // Продление на диске есть, но снова выключить сон не вышло — покажем в панели.
+                        s.lastReason = "В \(Fmt.clock(Date())) · «Еще +1 ч» есть, но снова выключить сон не удалось"
+                        SessionStore.save(s)
                         Log.watchdog("deadline extended but failed to disable sleep again")
                     }
                     return

@@ -126,6 +126,9 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         // После диалога флаг мог сменить кто-то другой — перечитываем.
         if isForeignSleep() { return }
         warnIfNoAutoRestoreRights()
+        // После последнего окна еще раз: кабель могли вынуть, флаг мог сменить.
+        if isForeignSleep() { return }
+        if !confirmCriticalBatteryStillOk() { return }
         durationBeforeToggle = duration
         duration = d
         toggle(true)
@@ -462,6 +465,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                     lastLid = true
                 }
             case .notConfirmed, .canceled:
+                suppressBatteryNoticeOnce = false
                 if let previous = durationBeforeToggle {
                     duration = previous
                 }
@@ -529,13 +533,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         // От сети — без ограничений. Неизвестно — не блокируем зря.
         guard bat.power == .battery, let percent = bat.percent else { return true }
         if percent < Self.batteryOffPercent {
-            let alert = NSAlert()
-            alert.messageText = "Слишком низкий заряд"
-            alert.informativeText = "Сейчас \(percent)%, питание от батареи. Ниже 10% режим включать нельзя — ноутбук может сесть."
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Понятно")
-            _ = alert.runModal()
-            return false
+            return showBatteryTooLow(percent: percent)
         }
         if percent < Self.batteryWarnPercent {
             let alert = NSAlert()
@@ -549,6 +547,24 @@ final class AppModel: ObservableObject, @unchecked Sendable {
             return ok
         }
         return true
+    }
+
+    /// Повторная проверка после диалогов: ниже 10% от батареи — не включаем.
+    private func confirmCriticalBatteryStillOk() -> Bool {
+        let bat = BatteryReading.read()
+        guard bat.power == .battery, let percent = bat.percent else { return true }
+        guard percent < Self.batteryOffPercent else { return true }
+        return showBatteryTooLow(percent: percent)
+    }
+
+    private func showBatteryTooLow(percent: Int) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Слишком низкий заряд"
+        alert.informativeText = "Сейчас \(percent)%, питание от батареи. Ниже 10% режим включать нельзя — ноутбук может сесть."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Понятно")
+        _ = alert.runModal()
+        return false
     }
 
     /// Один раз за эпизод; без уведомления, если крышка закрыта; не дублируем стартовый диалог.

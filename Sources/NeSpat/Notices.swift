@@ -30,7 +30,7 @@ enum Notices {
         requestAuthorizationIfNeeded()
         let content = UNMutableNotificationContent()
         content.title = "Не спать"
-        content.body = "Заряд \(percent)%, не на зарядке. Ниже 10% режим выключится сам, чтобы остался запас."
+        content.body = "Заряд \(percent)%, не на зарядке. Ниже 10% режим попробует выключиться сам (нужны права или кэш пароля)."
         content.sound = .default
         let request = UNNotificationRequest(identifier: batteryId, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
