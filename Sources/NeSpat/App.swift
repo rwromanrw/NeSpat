@@ -46,6 +46,9 @@ struct NeSpatApp: App {
             statusItem = item
         }
         .menuBarExtraStyle(.window)
+        .onChange(of: isMenuPresented) { _, open in
+            if !open { model.notePanelClosed() }
+        }
     }
 }
 
@@ -54,36 +57,37 @@ struct NeSpatApp: App {
 /// MenuBarExtra рисует обычные SF Symbol как шаблон (без цвета).
 /// Для статусов с цветом — готовая NSImage с isTemplate=false.
 enum MenuBarCup {
+    /// Кэш: иначе SwiftUI пересобирает картинку на каждый тик метрик.
+    private static let offImage: NSImage = make(color: nil)
+    private static let onImage: NSImage = make(color: .systemGreen)
+    private static let foreignImage: NSImage = make(color: .systemYellow)
+    private static let unknownImage: NSImage = make(color: .systemRed)
+
     static func image(for status: AppModel.Status) -> NSImage {
+        switch status {
+        case .off: offImage
+        case .on: onImage
+        case .foreign: foreignImage
+        case .unknown: unknownImage
+        }
+    }
+
+    private static func make(color: NSColor?) -> NSImage {
         let symbol = NSImage(systemSymbolName: "cup.and.saucer.fill", accessibilityDescription: "Не спать")
             ?? NSImage(size: NSSize(width: 14, height: 14))
         let sized = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-
-        switch status {
-        case .off:
+        guard let color else {
             let img = symbol.withSymbolConfiguration(sized) ?? symbol
-            img.isTemplate = true // подстраивается под светлую/темную строку меню
+            img.isTemplate = true
             return img
-        case .on, .foreign, .unknown:
-            let color: NSColor
-            switch status {
-            case .on: color = .systemGreen
-            case .foreign: color = .systemYellow
-            case .unknown: color = .systemRed
-            case .off: color = .labelColor
-            }
-            let config = sized.applying(.init(paletteColors: [color]))
-            guard let configured = symbol.withSymbolConfiguration(config) else {
-                return tinted(symbol, color: color)
-            }
+        }
+        let config = sized.applying(.init(paletteColors: [color]))
+        if let configured = symbol.withSymbolConfiguration(config) {
             let img = configured.copy() as? NSImage ?? configured
             img.isTemplate = false
             return img
         }
-    }
-
-    private static func tinted(_ image: NSImage, color: NSColor) -> NSImage {
-        let img = image.copy() as? NSImage ?? image
+        let img = symbol.copy() as? NSImage ?? symbol
         img.isTemplate = false
         let size = img.size
         guard size.width > 0, size.height > 0 else { return img }
@@ -133,7 +137,7 @@ struct PanelView: View {
                 mainScreen
             }
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
         .frame(width: 320)
         .font(bodyFont)
     }
@@ -168,10 +172,19 @@ struct PanelView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Не спать")
-                    .font(titleFont)
-                    .foregroundStyle(.primary)
+            HStack(alignment: .center) {
+                // Логотип: чашка + название; цвет чашки как в строке меню.
+                HStack(spacing: 6) {
+                    Image(nsImage: MenuBarCup.image(for: model.status))
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 15, height: 15)
+                    Text("Не спать")
+                        .font(titleFont)
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Не спать")
                 Spacer(minLength: 12)
                 if model.canTurnOff {
                     panelButton("Выключить") { model.toggle(false) }
@@ -182,6 +195,7 @@ struct PanelView: View {
                 .font(captionFont)
                 .foregroundStyle(statusColor)
                 .fixedSize(horizontal: false, vertical: true)
+                .help(statusHelp ?? "")
             if model.status == .foreign {
                 quietChipButton("Вернуть обычный сон") {
                     model.forceRestoreSleep()
@@ -199,17 +213,28 @@ struct PanelView: View {
         }
         switch model.status {
         case .on:
-            if let remaining = model.remaining {
-                return "Включено · осталось \(Fmt.duration(remaining))"
+            if let until = model.deadlineAt, let remaining = model.remaining, remaining > 0 {
+                if model.showAbsoluteDeadline {
+                    return Fmt.deadlineAbsolute(until)
+                }
+                return "Осталось \(Fmt.duration(remaining))"
             }
-            return "Включено · подтверждено системой"
+            return "Подтверждено системой"
         case .off:
-            return "Выключено · обычный сон"
+            return "Обычный сон"
         case .foreign:
             return "Сон выключен не этим приложением"
         case .unknown:
             return "Не удалось подтвердить состояние сна"
         }
+    }
+
+    private var statusHelp: String? {
+        guard model.status == .on,
+              !model.showAbsoluteDeadline,
+              let until = model.deadlineAt,
+              (model.remaining ?? 0) > 0 else { return nil }
+        return Fmt.deadlineAbsolute(until)
     }
 
     /// Цвет статуса — системные насыщенные тона, в единой семантике со шкалами.
@@ -255,7 +280,7 @@ struct PanelView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.primary)
-                    .disabled(model.busy)
+                    .disabled(model.busy || model.status == .foreign)
                 }
             }
         }
@@ -292,16 +317,16 @@ struct PanelView: View {
     // MARK: Метрики
 
     private var metrics: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             barRow(
                 "Температура",
-                model.sample.temperatureC.map { "\(Int($0.rounded())) °C" } ?? "—",
+                model.sample.temperatureC.map { String(format: "%2d °C", Int($0.rounded())) } ?? "—",
                 fraction: temperatureFraction,
                 fill: .load
             )
             barRow(
                 "Процессор",
-                model.sample.cpuPercent.map { Fmt.percent($0) } ?? "—",
+                model.sample.cpuPercent.map { String(format: "%2d%%", Int($0.rounded())) } ?? "—",
                 fraction: cpuFraction,
                 fill: .load
             )
@@ -314,15 +339,21 @@ struct PanelView: View {
             barRow(
                 "Батарея",
                 model.sample.batteryPercent.map { p in
-                    let src = model.sample.charging == true ? "на зарядке" : "от батареи"
-                    return "\(p)% · \(src)"
+                    let src: String
+                    switch model.sample.charging {
+                    case true: src = "от сети"
+                    case false: src = "от батареи"
+                    case nil: src = "источник неизвестен"
+                    }
+                    return String(format: "%2d%% · %@", p, src)
                 } ?? "—",
                 fraction: model.sample.batteryPercent.map { CGFloat($0) / 100 },
                 fill: .battery(model.sample.batteryPercent ?? 100)
             )
             if model.lastLidAwakeSeconds != nil || model.lastReason != nil {
                 VStack(alignment: .leading, spacing: 4) {
-                    if let lidAwake = model.lastLidAwakeSeconds {
+                    // Только пока режим наш (или идет живой замер): иначе цифра быстро устаревает.
+                    if model.canTurnOff || model.lidAwakeLive, let lidAwake = model.lastLidAwakeSeconds {
                         let prefix = model.lidAwakeLive
                             ? "Под крышкой без сна"
                             : "Прошлый раз под крышкой"
@@ -353,8 +384,9 @@ struct PanelView: View {
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 12)
                 Text(value)
-                    .font(captionFont.monospacedDigit())
+                    .font(captionFont.monospacedDigit().weight(.regular))
                     .foregroundStyle(.primary)
+                    .multilineTextAlignment(.trailing)
             }
             if let fraction {
                 let f = min(max(fraction, 0), 1)

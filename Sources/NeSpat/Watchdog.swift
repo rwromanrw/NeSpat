@@ -91,19 +91,22 @@ enum Watchdog {
 
         // Таймер истёк — возвращаем сон (страховка даже при живом приложении).
         if let until = session.until, until <= Date() {
-            restore("таймер истёк")
+            restore(nil, requireExpiredDeadline: true) // ожидаемый конец срока — без фразы в панели
             return
         }
 
         // Приложение мертво — возвращаем сон.
         if !ownerAlive(session) {
-            restore("приложение не запущено")
+            restore("В \(Fmt.clock(Date())) · приложение не запущено")
             return
         }
 
         // Живое приложение само следит за батареей и теплом; здесь страховка от зависшего процесса.
-        if batteryCritical() || thermalSerious() {
-            restore("перегрев или низкий заряд (страховка)")
+        if batteryCritical() {
+            let pct = BatteryReading.read().percent.map { "\($0)%" } ?? "?"
+            restore("В \(Fmt.clock(Date())) · заряд \(pct)")
+        } else if thermalSerious() {
+            restore("В \(Fmt.clock(Date())) · перегрев")
         }
     }
 
@@ -118,25 +121,27 @@ enum Watchdog {
     }
 
     private static func batteryCritical() -> Bool {
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return false }
-        for ps in list {
-            guard let desc = IOPSGetPowerSourceDescription(blob, ps as CFTypeRef)?.takeUnretainedValue() as? [String: Any],
-                  desc[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
-            let onBattery = desc[kIOPSPowerSourceStateKey] as? String == kIOPSBatteryPowerValue
-            let current = desc[kIOPSCurrentCapacityKey] as? Int ?? 0
-            let max = desc[kIOPSMaxCapacityKey] as? Int ?? 100
-            let percent = max > 0 ? current * 100 / max : 100
-            return onBattery && percent < 15
-        }
-        return false
+        let bat = BatteryReading.read()
+        guard bat.power == .battery, let percent = bat.percent else { return false }
+        return percent < AppModel.batteryOffPercent
     }
 
     private static func thermalSerious() -> Bool {
         ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
     }
 
-    private static func restore(_ reason: String) {
+    /// - Parameter requireExpiredDeadline: для конца таймера еще раз читаем срок;
+    ///   если успели нажать «Еще +1 ч», возврат не делаем.
+    private static func restore(_ reason: String?, requireExpiredDeadline: Bool = false) {
+        if requireExpiredDeadline {
+            let fresh = SessionStore.load()
+            guard fresh.owned else { return }
+            guard let until = fresh.until, until <= Date() else {
+                Log.watchdog("skip restore: deadline extended or cleared")
+                return
+            }
+        }
+
         // Сначала без диалога (sudo -n / кэш). Если не вышло — один системный запрос пароля:
         // без sudoers иначе после падения приложения сон так и останется выключенным.
         var outcome = SleepControl.setSleepDisabled(false, allowPrompt: false)
@@ -147,15 +152,33 @@ enum Watchdog {
         let sleepAlreadyOn = PowerInfo.sleepState() == .enabled
         if outcome == .confirmed || sleepAlreadyOn {
             var s = SessionStore.load()
+            // Пока ждали пароль, срок могли продлить — сессию не затираем,
+            // и снова выключаем сон (только что успели его вернуть).
+            if requireExpiredDeadline {
+                if !s.owned { return }
+                if let until = s.until, until > Date() {
+                    let again = SleepControl.setSleepDisabled(true, allowPrompt: false)
+                    if again == .confirmed || PowerInfo.sleepState() == .disabled {
+                        Log.watchdog("skip session clear: deadline extended, sleep disabled again")
+                    } else {
+                        Log.watchdog("deadline extended but failed to disable sleep again")
+                    }
+                    return
+                }
+            }
             s.owned = false
             s.until = nil
-            s.lastReason = "Сон возвращён: \(reason)"
+            s.durationID = nil
+            s.lastLidAwakeSeconds = nil
+            s.lidClosedAt = nil
+            s.lidHeartbeatAt = nil
+            s.lastReason = reason
             SessionStore.save(s)
-            Log.watchdog("sleep restored: \(reason)")
+            Log.watchdog("sleep restored: \(reason ?? "timer")")
         } else if outcome == .canceled {
-            Log.watchdog("restore canceled by user (\(reason))")
+            Log.watchdog("restore canceled by user (\(reason ?? "?"))")
         } else {
-            Log.watchdog("failed to restore sleep (\(reason)): \(outcome)")
+            Log.watchdog("failed to restore sleep (\(reason ?? "?")): \(outcome)")
         }
     }
 }

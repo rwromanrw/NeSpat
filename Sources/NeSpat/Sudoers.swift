@@ -15,20 +15,21 @@ enum SudoersRights {
     static func install() -> Bool {
         let user = NSUserName()
         guard !user.isEmpty, user != "root" else { return false }
-        // Без wildcard: ровно две команды.
+        // Без wildcard: ровно две команды. Текст правила сразу в защищенный tmp под root,
+        // не через файл в пользовательской папке.
         let rule = "\(user) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1\n"
-        Paths.ensureDir(Paths.supportDir)
-        let tmp = Paths.supportDir.appendingPathComponent("ne-spat.sudoers.tmp")
-        guard let data = rule.data(using: .utf8),
-              (try? data.write(to: tmp, options: .atomic)) != nil else { return false }
+        let ruleQ = shellSingleQuoted(rule)
 
-        let src = shellSingleQuoted(tmp.path)
         let shell = [
-            "/usr/sbin/visudo -cf \(src)",
-            "/bin/cp \(src) /etc/sudoers.d/ne-spat",
+            "TMP=$(/usr/bin/mktemp /tmp/ne-spat.sudoers.XXXXXX)",
+            "/usr/bin/printf %s \(ruleQ) > \"$TMP\"",
+            "/usr/sbin/chown root:wheel \"$TMP\"",
+            "/bin/chmod 0440 \"$TMP\"",
+            "/usr/sbin/visudo -cf \"$TMP\"",
+            "/bin/cp \"$TMP\" /etc/sudoers.d/ne-spat",
             "/usr/sbin/chown root:wheel /etc/sudoers.d/ne-spat",
             "/bin/chmod 0440 /etc/sudoers.d/ne-spat",
-            "/bin/rm -f \(src)"
+            "/bin/rm -f \"$TMP\""
         ].joined(separator: " && ")
 
         let r = Proc.run("/usr/bin/osascript", [

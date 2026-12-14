@@ -18,19 +18,23 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         case h1 = "1 ч"
         case h3 = "3 ч"
         case h8 = "8 ч"
-        case none = "∞"
+        case h24 = "24 ч"
         case test = "2 мин (тест)"
         var id: String { rawValue }
         var seconds: TimeInterval? {
             switch self {
-            case .none: nil
             case .h1: 3600
             case .h3: 10800
             case .h8: 28800
+            case .h24: 86_400
             case .test: 120
             }
         }
     }
+
+    /// Пороги заряда: общие для панели и сторожа.
+    static let batteryWarnPercent = 20
+    static let batteryOffPercent = 10
 
     /// Если между тиками больше этого — считаем, что Mac успел поспать (тики не шли).
     private static let sleepGap: TimeInterval = 90
@@ -39,8 +43,9 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     @Published var menuMetrics = "…"
     @Published var status: Status = .unknown
     @Published var sample = StatsSampler.Sample()
-    @Published var duration: Duration = .none
+    @Published var duration: Duration = .h1
     @Published var remaining: TimeInterval?
+    @Published var deadlineAt: Date?
     @Published var lastReason: String?
     @Published var lastLidAwakeSeconds: TimeInterval?
     /// Сейчас идет замер под закрытой крышкой (живой счетчик).
@@ -50,6 +55,8 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     @Published var sudoersInstalled = false
     @Published var watchdogInstalled = false
     @Published var timerWarnEnabled = Prefs.timerWarnEnabled
+    /// После удачного включения/продления в этом открытии панели: «До …», иначе «Осталось …».
+    @Published var showAbsoluteDeadline = false
 
     let testTimerAvailable: Bool
 
@@ -57,6 +64,11 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     private var timer: Timer?
     private var session = Session()
     private var lastLid: Bool?
+    private var durationBeforeToggle: Duration?
+    /// Пауза после неудачного автовозврата сна (без нового диалога пароля).
+    private var autoRestoreCooldownUntil: Date?
+    /// После диалога 10–19% не слать сразу то же уведомление.
+    private var suppressBatteryNoticeOnce = false
 
     init(testTimer: Bool) {
         testTimerAvailable = testTimer
@@ -66,8 +78,25 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         sudoersInstalled = SudoersRights.isInstalled
         watchdogInstalled = WatchdogAgent.isInstalled
         timerWarnEnabled = Prefs.timerWarnEnabled
-        lastLidAwakeSeconds = session.lastLidAwakeSeconds
+        // Без нашей сессии замер крышки в UI не показываем. На диск пишем только если
+        // никто не владеет файлом: иначе вторая копия затрет живую сессию.
+        if session.owned {
+            lastLidAwakeSeconds = session.lastLidAwakeSeconds
+        } else {
+            lastLidAwakeSeconds = nil
+            let disk = SessionStore.load()
+            if !disk.owned, disk.lastLidAwakeSeconds != nil {
+                var s = disk
+                s.lastLidAwakeSeconds = nil
+                s.lidClosedAt = nil
+                s.lidHeartbeatAt = nil
+                SessionStore.save(s)
+                session.lastLidAwakeSeconds = nil
+            }
+        }
         lastReason = session.lastReason
+        migrateLegacyUnlimitedIfNeeded()
+        loadDurationFromSession()
         if timerWarnEnabled {
             Notices.requestAuthorizationIfNeeded()
         }
@@ -85,16 +114,42 @@ final class AppModel: ObservableObject, @unchecked Sendable {
 
     /// Выбор срока: если режим выключен — включает «Не спать»; если включен — только двигает дедлайн.
     func setDuration(_ d: Duration) {
-        duration = d
         if status == .on, session.owned {
-            session.until = d.seconds.map { Date().addingTimeInterval($0) }
-            session.timerWarnSent = false
-            SessionStore.save(session)
-            remaining = session.until?.timeIntervalSinceNow
+            duration = d
+            session.durationID = d.rawValue
+            applyDeadline(Date().addingTimeInterval(d.seconds ?? 0), absoluteHint: true)
             return
         }
-        // Сегмент вместо тумблера: нажал срок — запустился режим.
+        // Чужой disablesleep не перехватываем сроком — только «Вернуть обычный сон».
+        if isForeignSleep() { return }
+        if !confirmLowBatteryIfNeeded() { return }
+        // После диалога флаг мог сменить кто-то другой — перечитываем.
+        if isForeignSleep() { return }
+        warnIfNoAutoRestoreRights()
+        durationBeforeToggle = duration
+        duration = d
         toggle(true)
+    }
+
+    /// Без правила sudoers автовозврат сна по таймеру/батарее может не сработать.
+    private func warnIfNoAutoRestoreRights() {
+        sudoersInstalled = SudoersRights.isInstalled
+        guard !sudoersInstalled else { return }
+        let alert = NSAlert()
+        alert.messageText = "Права не настроены"
+        alert.informativeText = "Режим можно включить и с паролем. Но по таймеру или при низком заряде обычный сон сам может не вернуться. Надежнее: Настройки → Настроить права (и по желанию включить сторожа)."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Понятно")
+        _ = alert.runModal()
+    }
+
+    private func isForeignSleep() -> Bool {
+        PowerInfo.sleepState() == .disabled && !session.owned
+    }
+
+    /// Панель закрыли: следующий показ срока — «Осталось», не «До».
+    func notePanelClosed() {
+        showAbsoluteDeadline = false
     }
 
     /// Режим наш и включен — можно показать «Выключить».
@@ -111,10 +166,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     func extendOneHour() {
         guard session.owned, let until = session.until else { return }
         let base = max(until, Date())
-        session.until = base.addingTimeInterval(3600)
-        session.timerWarnSent = false
-        SessionStore.save(session)
-        remaining = session.until?.timeIntervalSinceNow
+        applyDeadline(base.addingTimeInterval(3600), absoluteHint: true)
     }
 
     func installSudoers() {
@@ -173,10 +225,18 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     // MARK: Тик
 
     func tick() {
-        sample = sampler.sample()
-        let state = PowerInfo.sleepState()
         let lid = PowerInfo.lidClosed()
+        let lidClosed = lid == true
+        // Под крышкой не долбим CPU/память: меню никто не смотрит.
+        var fresh = sampler.sample(full: !lidClosed)
+        if lidClosed {
+            fresh.cpuPercent = sample.cpuPercent
+            fresh.memUsedBytes = sample.memUsedBytes
+            fresh.memTotalBytes = sample.memTotalBytes
+        }
+        sample = fresh
 
+        let state = PowerInfo.sleepState()
         refreshSessionFromDisk()
 
         // Честный статус
@@ -194,6 +254,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
 
         guard session.owned else {
             remaining = nil
+            deadlineAt = nil
             lastLid = lid
             updateMenuMetrics()
             return
@@ -201,13 +262,14 @@ final class AppModel: ObservableObject, @unchecked Sendable {
 
         // Таймер
         if let until = session.until {
+            deadlineAt = until
             remaining = until.timeIntervalSinceNow
             if until <= Date() {
-                autoOff("таймер закончился")
+                // Ожидаемый конец срока — без лишней «причины» в панели.
+                autoOff(nil)
                 updateMenuMetrics()
                 return
             }
-            // Уведомление один раз за текущий дедлайн (если включено в настройках).
             if timerWarnEnabled,
                let left = remaining, left > 0, left <= 300, !session.timerWarnSent {
                 session.timerWarnSent = true
@@ -215,27 +277,40 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                 Notices.timerFiveMinutesLeft()
             }
         } else {
+            deadlineAt = nil
             remaining = nil
         }
 
-        // Автоотключения
-        if let percent = sample.batteryPercent, sample.charging == false, percent < 15 {
-            autoOff("заряд \(percent)%")
-            updateMenuMetrics()
-            return
-        } else if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
-            autoOff("перегрев (thermal state)")
+        // Батарея: пороги только «от батареи». От сети и неизвестно — не режем.
+        if sample.charging == false, let percent = sample.batteryPercent {
+            if percent < Self.batteryOffPercent {
+                autoOff("В \(Fmt.clock(Date())) · заряд \(percent)%")
+                updateMenuMetrics()
+                return
+            }
+            if percent < Self.batteryWarnPercent {
+                maybeWarnLowBattery(percent, lidClosed: lidClosed)
+            } else if session.batteryWarnSent {
+                session.batteryWarnSent = false
+                SessionStore.save(session)
+            }
+        } else if sample.charging == true, session.batteryWarnSent {
+            session.batteryWarnSent = false
+            SessionStore.save(session)
+        }
+
+        // Тепло — всегда, в том числе под крышкой.
+        if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+            autoOff("В \(Fmt.clock(Date())) · перегрев")
             updateMenuMetrics()
             return
         } else if let t = sample.temperatureC, t >= 95 {
-            autoOff("температура \(Int(t))°")
+            autoOff("В \(Fmt.clock(Date())) · температура \(Int(t))°")
             updateMenuMetrics()
             return
         }
 
-        // Крышка: погасить экран + замер «сколько не спал под крышкой»
         trackLid(closed: lid, sleepDisabled: state == .disabled)
-
         updateMenuMetrics()
     }
 
@@ -346,15 +421,15 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         case toggleOff
         case restore
         case quit
-        case autoOff(String)
+        case autoOff(String?)
     }
 
     /// pmset и диалог пароля не в потоке окна: иначе панель замирает на время ожидания.
-    private func runSleepChange(disable: Bool, followUp: SleepFollowUp) {
+    private func runSleepChange(disable: Bool, followUp: SleepFollowUp, allowPrompt: Bool = true) {
         guard !busy else { return }
         busy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcome = SleepControl.setSleepDisabled(disable)
+            let outcome = SleepControl.setSleepDisabled(disable, allowPrompt: allowPrompt)
             if disable, outcome == .confirmed, PowerInfo.lidClosed() == true {
                 SleepControl.displaysleepnow()
             }
@@ -374,31 +449,140 @@ final class AppModel: ObservableObject, @unchecked Sendable {
             case .confirmed:
                 session.owned = true
                 session.pid = getpid()
-                session.until = duration.seconds.map { Date().addingTimeInterval($0) }
                 session.lastReason = nil
                 session.timerWarnSent = false
-                SessionStore.save(session)
+                session.batteryWarnSent = false
+                session.durationID = duration.rawValue
+                let sec = duration.seconds ?? 86_400
+                applyDeadline(Date().addingTimeInterval(sec), absoluteHint: true)
+                durationBeforeToggle = nil
+                autoRestoreCooldownUntil = nil
                 if PowerInfo.lidClosed() == true {
                     beginLidAwake()
                     lastLid = true
                 }
             case .notConfirmed, .canceled:
-                session.owned = false
-                SessionStore.save(session)
+                if let previous = durationBeforeToggle {
+                    duration = previous
+                }
+                durationBeforeToggle = nil
+                showAbsoluteDeadline = false
             }
         case .toggleOff:
-            if outcome == .confirmed || outcome == .notConfirmed {
+            if outcome == .confirmed {
                 endSession(reason: nil)
+            } else {
+                rememberSleepFailure("Не удалось вернуть обычный сон")
             }
         case .restore:
-            endSession(reason: nil)
-        case .quit:
-            endSession(reason: nil)
-            NSApp.terminate(nil)
-        case .autoOff(let reason):
-            if outcome == .confirmed || outcome == .notConfirmed {
-                endSession(reason: "Сон возвращён: \(reason)")
+            if outcome == .confirmed {
+                endSession(reason: nil)
+            } else if outcome == .canceled {
+                // Отмена: сессию не трогаем.
+            } else {
+                rememberSleepFailure("Не удалось вернуть обычный сон")
             }
+        case .quit:
+            if outcome == .confirmed {
+                endSession(reason: nil)
+                NSApp.terminate(nil)
+            } else {
+                rememberSleepFailure("Не удалось вернуть обычный сон перед выходом")
+            }
+        case .autoOff(let reason):
+            if outcome == .confirmed {
+                autoRestoreCooldownUntil = nil
+                endSession(reason: reason)
+            } else {
+                autoRestoreCooldownUntil = Date().addingTimeInterval(180)
+                rememberSleepFailure("Не удалось вернуть обычный сон. Повтор без запроса пароля через 3 мин.")
+            }
+        }
+    }
+
+    private func rememberSleepFailure(_ message: String) {
+        lastReason = message
+        // Наблюдатель / не наша сессия: ошибку только на экране, чужой session.json не трогаем.
+        guard session.owned else { return }
+        let disk = SessionStore.load()
+        if disk.owned, disk.pid != getpid(), SessionStore.ownerAlive(disk) {
+            return
+        }
+        session.lastReason = message
+        SessionStore.save(session)
+    }
+
+    private func applyDeadline(_ until: Date, absoluteHint: Bool) {
+        session.until = until
+        session.timerWarnSent = false
+        if session.durationID == nil {
+            session.durationID = duration.rawValue
+        }
+        SessionStore.save(session)
+        deadlineAt = until
+        remaining = until.timeIntervalSinceNow
+        if absoluteHint { showAbsoluteDeadline = true }
+    }
+
+    private func confirmLowBatteryIfNeeded() -> Bool {
+        let bat = BatteryReading.read()
+        // От сети — без ограничений. Неизвестно — не блокируем зря.
+        guard bat.power == .battery, let percent = bat.percent else { return true }
+        if percent < Self.batteryOffPercent {
+            let alert = NSAlert()
+            alert.messageText = "Слишком низкий заряд"
+            alert.informativeText = "Сейчас \(percent)%, питание от батареи. Ниже 10% режим включать нельзя — ноутбук может сесть."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Понятно")
+            _ = alert.runModal()
+            return false
+        }
+        if percent < Self.batteryWarnPercent {
+            let alert = NSAlert()
+            alert.messageText = "Мало заряда"
+            alert.informativeText = "Сейчас \(percent)%, питание от батареи. Лучше сначала поставить на зарядку. Включить все равно?"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Все равно включить")
+            alert.addButton(withTitle: "Отмена")
+            let ok = alert.runModal() == .alertFirstButtonReturn
+            if ok { suppressBatteryNoticeOnce = true }
+            return ok
+        }
+        return true
+    }
+
+    /// Один раз за эпизод; без уведомления, если крышка закрыта; не дублируем стартовый диалог.
+    private func maybeWarnLowBattery(_ percent: Int, lidClosed: Bool) {
+        if suppressBatteryNoticeOnce {
+            suppressBatteryNoticeOnce = false
+            session.batteryWarnSent = true
+            SessionStore.save(session)
+            return
+        }
+        guard !session.batteryWarnSent else { return }
+        guard !lidClosed else { return }
+        session.batteryWarnSent = true
+        SessionStore.save(session)
+        Notices.lowBattery(percent: percent)
+    }
+
+    /// Старые сессии с ∞ (until == nil) переводим на 24 ч один раз.
+    private func migrateLegacyUnlimitedIfNeeded() {
+        guard session.owned, session.until == nil else { return }
+        session.until = Date().addingTimeInterval(86_400)
+        session.durationID = Duration.h24.rawValue
+        session.timerWarnSent = false
+        SessionStore.save(session)
+        duration = .h24
+    }
+
+    private func loadDurationFromSession() {
+        if let id = session.durationID, let d = Duration(rawValue: id) {
+            duration = d
+        }
+        if let until = session.until {
+            deadlineAt = until
+            remaining = until.timeIntervalSinceNow
         }
     }
 
@@ -458,22 +642,34 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         session = disk
     }
 
-    private func autoOff(_ reason: String) {
-        runSleepChange(disable: false, followUp: .autoOff(reason))
+    private func autoOff(_ reason: String?) {
+        if let until = autoRestoreCooldownUntil, Date() < until {
+            return
+        }
+        // Автоматика без нового диалога пароля (кэш/sudoers или тихий отказ + пауза).
+        runSleepChange(disable: false, followUp: .autoOff(reason), allowPrompt: false)
     }
 
     private func endSession(reason: String?) {
-        // Если крышка была закрыта — фиксируем итог. Надпись «прошлый раз» не стираем:
-        // она живет до следующего закрытия крышки (даже после таймера / выключения режима).
+        // Замер под крышкой как был; итог на диске после выключения режима не храним:
+        // при следующем открытии через день эта цифра уже не нужна.
         finalizeLidAwake()
         session.owned = false
         session.until = nil
+        session.durationID = nil
+        session.lastLidAwakeSeconds = nil
+        session.lidClosedAt = nil
+        session.lidHeartbeatAt = nil
         session.timerWarnSent = false
-        if let reason { session.lastReason = reason }
+        session.batteryWarnSent = false
+        session.lastReason = reason
         SessionStore.save(session)
         remaining = nil
+        deadlineAt = nil
+        showAbsoluteDeadline = false
+        autoRestoreCooldownUntil = nil
         lastReason = session.lastReason
-        lastLidAwakeSeconds = session.lastLidAwakeSeconds
+        lastLidAwakeSeconds = nil
         lidAwakeLive = false
     }
 }

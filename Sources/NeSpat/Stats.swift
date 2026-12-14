@@ -5,12 +5,59 @@ import MachO
 
 // MARK: - Метрики: CPU, память, батарея, температура
 
+/// Общий расчет батареи для панели и сторожа (один алгоритм).
+struct BatteryReading {
+    enum Power: Equatable {
+        case ac
+        case battery
+        case unknown
+    }
+
+    let percent: Int?
+    let power: Power
+
+    /// true только при питании от сети; false от батареи; nil если неизвестно.
+    var onAC: Bool? {
+        switch power {
+        case .ac: true
+        case .battery: false
+        case .unknown: nil
+        }
+    }
+
+    static func read() -> BatteryReading {
+        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
+            return BatteryReading(percent: nil, power: .unknown)
+        }
+        for ps in list {
+            guard let desc = IOPSGetPowerSourceDescription(blob, ps as CFTypeRef)?.takeUnretainedValue() as? [String: Any],
+                  desc[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
+            let power: Power
+            switch desc[kIOPSPowerSourceStateKey] as? String {
+            case kIOPSACPowerValue: power = .ac
+            case kIOPSBatteryPowerValue: power = .battery
+            default: power = .unknown
+            }
+            guard let current = desc[kIOPSCurrentCapacityKey] as? Int,
+                  let max = desc[kIOPSMaxCapacityKey] as? Int,
+                  max > 0 else {
+                return BatteryReading(percent: nil, power: power)
+            }
+            let percent = Int((Double(current) / Double(max) * 100).rounded())
+            return BatteryReading(percent: percent, power: power)
+        }
+        return BatteryReading(percent: nil, power: .unknown)
+    }
+}
+
 final class StatsSampler: @unchecked Sendable {
     struct Sample {
         var cpuPercent: Double?
         var memUsedBytes: UInt64 = 0
         var memTotalBytes: UInt64 = 0
         var batteryPercent: Int?
+        /// true = от сети, false = от батареи, nil = неизвестно.
         var charging: Bool?
         var temperatureC: Double?
     }
@@ -29,11 +76,16 @@ final class StatsSampler: @unchecked Sendable {
         pageSize = page
     }
 
-    func sample() -> Sample {
+    /// full: CPU+память+батарея+температура. Иначе только батарея+температура (крышка закрыта).
+    func sample(full: Bool = true) -> Sample {
         var s = Sample()
-        s.cpuPercent = cpuPercent()
-        (s.memUsedBytes, s.memTotalBytes) = memory()
-        (s.batteryPercent, s.charging) = battery()
+        if full {
+            s.cpuPercent = cpuPercent()
+            (s.memUsedBytes, s.memTotalBytes) = memory()
+        }
+        let bat = BatteryReading.read()
+        s.batteryPercent = bat.percent
+        s.charging = bat.onAC
         s.temperatureC = TemperatureReader.chipTemperatureC()
         return s
     }
@@ -88,24 +140,6 @@ final class StatsSampler: @unchecked Sendable {
         return (used, totalMemory)
     }
 
-    // MARK: Батарея (IOPowerSources)
-
-    private func battery() -> (percent: Int?, charging: Bool?) {
-        guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
-            return (nil, nil)
-        }
-        for ps in list {
-            guard let desc = IOPSGetPowerSourceDescription(blob, ps as CFTypeRef)?.takeUnretainedValue() as? [String: Any],
-                  desc[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
-            let current = desc[kIOPSCurrentCapacityKey] as? Int ?? 0
-            let max = desc[kIOPSMaxCapacityKey] as? Int ?? 100
-            let percent = max > 0 ? Int((Double(current) / Double(max) * 100).rounded()) : nil
-            let onAC = desc[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue
-            return (percent, onAC)
-        }
-        return (nil, nil)
-    }
 }
 
 // MARK: - Температура чипа (IOHID, частный API через dlsym)

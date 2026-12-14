@@ -93,13 +93,35 @@ enum Fmt {
     }
 
     static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds.rounded())
+        let total = max(0, Int(seconds.rounded()))
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60
         if h > 0 { return String(format: "%d ч %02d мин", h, m) }
         if m > 0 { return String(format: "%d мин %02d с", m, s) }
         return "\(s) с"
+    }
+
+    static func clock(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "H:mm"
+        return f.string(from: date)
+    }
+
+    /// Абсолютный срок для строки статуса.
+    static func deadlineAbsolute(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInTomorrow(date) {
+            return "Завтра до \(clock(date))"
+        }
+        if cal.isDateInToday(date) {
+            return "До \(clock(date))"
+        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMM, H:mm"
+        return "До \(f.string(from: date))"
     }
 }
 
