@@ -1,0 +1,10 @@
+Визуализация NeSpat 1.5.1
+Отдельные файлы для ознакомления (не вставлены в README).
+
+01-panel-on.jpg   — панель при включенном режиме (срок, Осталось, метрики)
+02-panel-off.jpg  — панель при обычном сне
+03-settings.jpg   — экран Настройки
+04-menubar.jpg    — фрагмент строки меню (чашка и цифры)
+
+Папка на GitHub:
+https://github.com/rwromanrw/NeSpat/tree/main/docs/screenshots
