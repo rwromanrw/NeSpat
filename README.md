@@ -12,15 +12,7 @@
 
 Требования: macOS 14+, только Apple Silicon (проверено на MacBook Air M5, macOS 27). Лицензия: MIT (см. [LICENSE](LICENSE)).
 
-## Как выглядит приложение
-
-![Чашка и системные показатели в строке меню](docs/screenshots/04-menubar.png)
-
-| Режим включен | Обычный сон | Настройки |
-| --- | --- | --- |
-| [<img src="docs/screenshots/01-panel-on.jpg" alt="Панель с включенным режимом" width="220">](docs/screenshots/01-panel-on.jpg) | [<img src="docs/screenshots/02-panel-off.jpg" alt="Панель при обычном сне" width="220">](docs/screenshots/02-panel-off.jpg) | [<img src="docs/screenshots/03-settings.jpg" alt="Экран настроек" width="220">](docs/screenshots/03-settings.jpg) |
-
-Эти изображения показывают интерфейс выпуска 1.5.1. Новая подсветка кнопок сборки (8) на них не показана.
+[Скриншоты приложения](docs/screenshots/)
 
 ---
 
