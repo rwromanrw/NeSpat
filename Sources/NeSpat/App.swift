@@ -36,14 +36,15 @@ struct NeSpatApp: App {
             let visibleKey = "NSStatusItem Visible \(name)"
             let visibleCCKey = "NSStatusItem VisibleCC \(name)"
             let positionKey = "NSStatusItem Preferred Position \(name)"
-            defaults.set(true, forKey: visibleKey)
-            defaults.set(true, forKey: visibleCCKey)
+            if !defaults.bool(forKey: visibleKey) { defaults.set(true, forKey: visibleKey) }
+            if !defaults.bool(forKey: visibleCCKey) { defaults.set(true, forKey: visibleCCKey) }
             if defaults.object(forKey: positionKey) == nil {
                 defaults.set(220, forKey: positionKey)
             }
-            item.autosaveName = NSStatusItem.AutosaveName(name)
-            item.isVisible = true
-            statusItem = item
+            let autosaveName = NSStatusItem.AutosaveName(name)
+            if item.autosaveName != autosaveName { item.autosaveName = autosaveName }
+            if !item.isVisible { item.isVisible = true }
+            if statusItem !== item { statusItem = item }
         }
         .menuBarExtraStyle(.window)
         .onChange(of: isMenuPresented) { _, open in
@@ -264,6 +265,8 @@ struct PanelView: View {
             }
             HStack(spacing: 6) {
                 ForEach(model.durations) { d in
+                    let isActive = !model.busy && model.canTurnOff && model.duration == d
+                        && (model.deadlineAt.map { $0 > Date() } ?? false)
                     Button {
                         model.setDuration(d)
                     } label: {
@@ -275,12 +278,17 @@ struct PanelView: View {
                             .contentShape(Rectangle())
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(model.duration == d ? Color.primary.opacity(0.14) : Color.primary.opacity(0.06))
+                                    .fill(isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 1.5)
                             )
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.primary)
-                    .disabled(model.busy || model.status == .foreign)
+                    .accessibilityAddTraits(isActive ? .isSelected : [])
+                    .disabled(model.busy || model.status == .foreign || model.status == .unknown)
                 }
             }
         }

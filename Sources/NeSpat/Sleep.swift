@@ -39,7 +39,11 @@ enum PowerInfo {
         for line in r.out.split(separator: "\n") {
             let parts = line.split(separator: " ", omittingEmptySubsequences: true)
             if parts.count == 2, parts[0] == "SleepDisabled" {
-                return parts[1] == "1" ? .disabled : .enabled
+                switch parts[1] {
+                case "1": return .disabled
+                case "0": return .enabled
+                default: return nil
+                }
             }
         }
         return nil
@@ -80,7 +84,7 @@ enum SleepControl {
     /// Подтверждение: сначала IOKit, запасной — pmset.
     /// powerd применяет настройку асинхронно, поэтому даём системе до ~1 с.
     static func verify(_ expectDisabled: Bool) -> Bool {
-        for _ in 0..<5 {
+        for attempt in 0..<5 {
             let state = PowerInfo.sleepState()
             if state != .unknown {
                 if state == (expectDisabled ? .disabled : .enabled) { return true }
@@ -88,7 +92,7 @@ enum SleepControl {
                       viaPmset == (expectDisabled ? .disabled : .enabled) {
                 return true
             }
-            Thread.sleep(forTimeInterval: 0.2)
+            if attempt < 4 { Thread.sleep(forTimeInterval: 0.2) }
         }
         return false
     }

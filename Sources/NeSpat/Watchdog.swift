@@ -14,7 +14,16 @@ enum WatchdogAgent {
     }
 
     static var isInstalled: Bool {
-        FileManager.default.fileExists(atPath: plistURL.path)
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              let arguments = plist["ProgramArguments"] as? [String],
+              arguments.count == 2, arguments[1] == "--watchdog",
+              let executable = arguments.first,
+              FileManager.default.isExecutableFile(atPath: executable) else { return false }
+        let job = Proc.run("/bin/launchctl", ["print", "gui/\(getuid())/\(label)"])
+        return job.ok && job.out.split(separator: "\n").contains {
+            $0.trimmingCharacters(in: .whitespaces) == "program = \(executable)"
+        }
     }
 
     @discardableResult
@@ -64,8 +73,16 @@ enum WatchdogAgent {
     static func remove() -> Bool {
         let domain = "gui/\(getuid())"
         _ = Proc.run("/bin/launchctl", ["bootout", "\(domain)/\(label)"])
-        try? FileManager.default.removeItem(at: plistURL)
-        return !isInstalled
+        let registered = Proc.run("/bin/launchctl", ["print", "\(domain)/\(label)"]).ok
+        guard !registered else { return false }
+        do {
+            if FileManager.default.fileExists(atPath: plistURL.path) {
+                try FileManager.default.removeItem(at: plistURL)
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     private static func xmlEscape(_ s: String) -> String {
@@ -91,22 +108,22 @@ enum Watchdog {
 
         // Таймер истёк — возвращаем сон (страховка даже при живом приложении).
         if let until = session.until, until <= Date() {
-            restore(nil, requireExpiredDeadline: true) // ожидаемый конец срока — без фразы в панели
+            restore(nil, expected: session, requireExpiredDeadline: true) // ожидаемый конец срока — без фразы в панели
             return
         }
 
         // Приложение мертво — возвращаем сон.
         if !ownerAlive(session) {
-            restore("В \(Fmt.clock(Date())) · приложение не запущено")
+            restore("В \(Fmt.clock(Date())) · приложение не запущено", expected: session)
             return
         }
 
         // Живое приложение само следит за батареей и теплом; здесь страховка от зависшего процесса.
         if batteryCritical() {
             let pct = BatteryReading.read().percent.map { "\($0)%" } ?? "?"
-            restore("В \(Fmt.clock(Date())) · заряд \(pct)")
+            restore("В \(Fmt.clock(Date())) · заряд \(pct)", expected: session)
         } else if thermalSerious() {
-            restore("В \(Fmt.clock(Date())) · перегрев")
+            restore("В \(Fmt.clock(Date())) · перегрев", expected: session)
         }
     }
 
@@ -132,14 +149,12 @@ enum Watchdog {
 
     /// - Parameter requireExpiredDeadline: для конца таймера еще раз читаем срок;
     ///   если успели нажать «Еще +1 ч», возврат не делаем.
-    private static func restore(_ reason: String?, requireExpiredDeadline: Bool = false) {
-        if requireExpiredDeadline {
-            let fresh = SessionStore.load()
-            guard fresh.owned else { return }
-            guard let until = fresh.until, until <= Date() else {
-                Log.watchdog("skip restore: deadline extended or cleared")
-                return
-            }
+    private static func restore(_ reason: String?, expected: Session, requireExpiredDeadline: Bool = false) {
+        guard let fresh = SessionStore.loadChecked(missingAsEmpty: false),
+              fresh.owned, fresh.pid == expected.pid else { return }
+        if requireExpiredDeadline, !(fresh.until.map { $0 <= Date() } ?? false) {
+            Log.watchdog("skip restore: deadline extended or cleared")
+            return
         }
 
         // Сначала без диалога (sudo -n / кэш). Если не вышло — один системный запрос пароля:
@@ -151,11 +166,14 @@ enum Watchdog {
 
         let sleepAlreadyOn = PowerInfo.sleepState() == .enabled
         if outcome == .confirmed || sleepAlreadyOn {
-            var s = SessionStore.load()
+            guard var s = SessionStore.loadChecked(missingAsEmpty: false),
+                  s.owned, s.pid == expected.pid else {
+                // Не стираем запись другого экземпляра. Глобальный флаг мог уже измениться.
+                return
+            }
             // Пока ждали пароль, срок могли продлить — сессию не затираем,
             // и снова выключаем сон (только что успели его вернуть).
             if requireExpiredDeadline {
-                if !s.owned { return }
                 if let until = s.until, until > Date() {
                     let again = SleepControl.setSleepDisabled(true, allowPrompt: false)
                     if again == .confirmed || PowerInfo.sleepState() == .disabled {

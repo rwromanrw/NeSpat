@@ -65,6 +65,8 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     private var session = Session()
     private var lastLid: Bool?
     private var durationBeforeToggle: Duration?
+    private var operationNotice: String?
+    private var sleepTransitionPending = false
     /// Пауза после неудачного автовозврата сна (без нового диалога пароля).
     private var autoRestoreCooldownUntil: Date?
     /// После диалога 10–19% не слать сразу то же уведомление.
@@ -76,7 +78,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         adoptSessionOnLaunch()
         launchAtLogin = LoginItem.isEnabled
         sudoersInstalled = SudoersRights.isInstalled
-        watchdogInstalled = WatchdogAgent.isInstalled
+        refreshWatchdogStatus()
         timerWarnEnabled = Prefs.timerWarnEnabled
         // Без нашей сессии замер крышки в UI не показываем. На диск пишем только если
         // никто не владеет файлом: иначе вторая копия затрет живую сессию.
@@ -115,19 +117,19 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     /// Выбор срока: если режим выключен — включает «Не спать»; если включен — только двигает дедлайн.
     func setDuration(_ d: Duration) {
         if status == .on, session.owned {
-            duration = d
-            session.durationID = d.rawValue
-            applyDeadline(Date().addingTimeInterval(d.seconds ?? 0), absoluteHint: true)
+            if applyDeadline(Date().addingTimeInterval(d.seconds ?? 0), absoluteHint: true, durationID: d.rawValue) {
+                duration = d
+            }
             return
         }
-        // Чужой disablesleep не перехватываем сроком — только «Вернуть обычный сон».
-        if isForeignSleep() { return }
+        // Включать можно только после чтения подтвержденного обычного сна.
+        if !canStartFromNormalSleep() { return }
         if !confirmLowBatteryIfNeeded() { return }
         // После диалога флаг мог сменить кто-то другой — перечитываем.
-        if isForeignSleep() { return }
+        if !canStartFromNormalSleep() { return }
         warnIfNoAutoRestoreRights()
         // После последнего окна еще раз: кабель могли вынуть, флаг мог сменить.
-        if isForeignSleep() { return }
+        if !canStartFromNormalSleep() { return }
         if !confirmCriticalBatteryStillOk() { return }
         durationBeforeToggle = duration
         duration = d
@@ -146,8 +148,11 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         _ = alert.runModal()
     }
 
-    private func isForeignSleep() -> Bool {
-        PowerInfo.sleepState() == .disabled && !session.owned
+    private func canStartFromNormalSleep() -> Bool {
+        let state = PowerInfo.sleepState()
+        if state == .enabled { return true }
+        tick()
+        return false
     }
 
     /// Панель закрыли: следующий показ срока — «Осталось», не «До».
@@ -169,11 +174,16 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     func extendOneHour() {
         guard session.owned, let until = session.until else { return }
         let base = max(until, Date())
-        applyDeadline(base.addingTimeInterval(3600), absoluteHint: true)
+        _ = applyDeadline(base.addingTimeInterval(3600), absoluteHint: true)
     }
 
     func installSudoers() {
         guard !busy else { return }
+        guard !session.owned else {
+            operationNotice = "Сначала выключите режим, чтобы изменить настройки защиты"
+            lastReason = operationNotice
+            return
+        }
         busy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let ok = SudoersRights.install()
@@ -190,6 +200,11 @@ final class AppModel: ObservableObject, @unchecked Sendable {
 
     func removeSudoers() {
         guard !busy else { return }
+        guard !session.owned else {
+            operationNotice = "Сначала выключите режим, чтобы изменить настройки защиты"
+            lastReason = operationNotice
+            return
+        }
         busy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             _ = SudoersRights.remove()
@@ -209,18 +224,33 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         }
     }
 
+    private func refreshWatchdogStatus() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let registered = WatchdogAgent.isInstalled
+            DispatchQueue.main.async {
+                guard let self, !self.busy else { return }
+                self.watchdogInstalled = registered
+            }
+        }
+    }
+
     func setWatchdogEnabled(_ on: Bool) {
         guard !busy else { return }
+        guard !session.owned else {
+            operationNotice = "Сначала выключите режим, чтобы изменить настройки защиты"
+            lastReason = operationNotice
+            return
+        }
         busy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let ok = on ? WatchdogAgent.install() : WatchdogAgent.remove()
+            let registered = WatchdogAgent.isInstalled
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.watchdogInstalled = WatchdogAgent.isInstalled
+                self.watchdogInstalled = registered
                 self.busy = false
-                if on, !ok || !self.watchdogInstalled {
-                    self.lastReason = "Сторож не установлен"
-                }
+                self.operationNotice = ok ? nil : (on ? "Не удалось включить сторожа" : "Не удалось выключить сторожа")
+                self.lastReason = self.operationNotice ?? self.session.lastReason
             }
         }
     }
@@ -228,6 +258,8 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     // MARK: Тик
 
     func tick() {
+        // Не перечитываем промежуточную сессию, пока система меняет режим.
+        guard !sleepTransitionPending else { return }
         let lid = PowerInfo.lidClosed()
         let lidClosed = lid == true
         // Под крышкой не долбим CPU/память: меню никто не смотрит.
@@ -250,9 +282,9 @@ final class AppModel: ObservableObject, @unchecked Sendable {
             status = .off
             if session.owned { endSession(reason: nil) }
         case .unknown:
-            status = session.owned ? .unknown : .off
+            status = .unknown
         }
-        lastReason = session.lastReason
+        lastReason = operationNotice ?? session.lastReason
         lastLidAwakeSeconds = session.lastLidAwakeSeconds
 
         guard session.owned else {
@@ -430,7 +462,36 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     /// pmset и диалог пароля не в потоке окна: иначе панель замирает на время ожидания.
     private func runSleepChange(disable: Bool, followUp: SleepFollowUp, allowPrompt: Bool = true) {
         guard !busy else { return }
+        if case .toggleOn = followUp {
+            // До системной команды нужен сохраненный срок. Сторож сможет вернуть сон
+            // даже если приложение завершится до ответа системной команды.
+            guard canStartFromNormalSleep(), let disk = SessionStore.loadChecked(),
+                  !disk.owned || disk.pid == getpid() || !SessionStore.ownerAlive(disk) else {
+                if let previous = durationBeforeToggle { duration = previous }
+                durationBeforeToggle = nil
+                suppressBatteryNoticeOnce = false
+                operationNotice = "Не удалось безопасно начать сеанс"
+                lastReason = operationNotice
+                return
+            }
+            var prepared = Session()
+            prepared.owned = true
+            prepared.pid = getpid()
+            prepared.durationID = duration.rawValue
+            prepared.until = Date().addingTimeInterval(duration.seconds ?? 86_400)
+            guard SessionStore.save(prepared) else {
+                if let previous = durationBeforeToggle { duration = previous }
+                durationBeforeToggle = nil
+                suppressBatteryNoticeOnce = false
+                operationNotice = "Не удалось сохранить таймер. Режим не включен"
+                lastReason = operationNotice
+                return
+            }
+            session = prepared
+        }
+        operationNotice = nil
         busy = true
+        sleepTransitionPending = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let outcome = SleepControl.setSleepDisabled(disable, allowPrompt: allowPrompt)
             if disable, outcome == .confirmed, PowerInfo.lidClosed() == true {
@@ -439,6 +500,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.applySleep(outcome, followUp: followUp)
+                self.sleepTransitionPending = false
                 self.busy = false
                 self.tick()
             }
@@ -457,7 +519,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                 session.batteryWarnSent = false
                 session.durationID = duration.rawValue
                 let sec = duration.seconds ?? 86_400
-                applyDeadline(Date().addingTimeInterval(sec), absoluteHint: true)
+                _ = applyDeadline(Date().addingTimeInterval(sec), absoluteHint: true)
                 durationBeforeToggle = nil
                 autoRestoreCooldownUntil = nil
                 if PowerInfo.lidClosed() == true {
@@ -466,8 +528,12 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                 }
             case .notConfirmed, .canceled:
                 suppressBatteryNoticeOnce = false
-                if let previous = durationBeforeToggle {
-                    duration = previous
+                if outcome == .canceled || PowerInfo.sleepState() == .enabled {
+                    endSession(reason: nil)
+                    if let previous = durationBeforeToggle { duration = previous }
+                }
+                if outcome == .notConfirmed {
+                    operationNotice = "Не удалось подтвердить включение режима"
                 }
                 durationBeforeToggle = nil
                 showAbsoluteDeadline = false
@@ -516,16 +582,23 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         SessionStore.save(session)
     }
 
-    private func applyDeadline(_ until: Date, absoluteHint: Bool) {
-        session.until = until
-        session.timerWarnSent = false
-        if session.durationID == nil {
-            session.durationID = duration.rawValue
+    @discardableResult
+    private func applyDeadline(_ until: Date, absoluteHint: Bool, durationID: String? = nil) -> Bool {
+        var updated = session
+        updated.until = until
+        updated.timerWarnSent = false
+        updated.durationID = durationID ?? updated.durationID ?? duration.rawValue
+        guard SessionStore.save(updated) else {
+            operationNotice = "Не удалось сохранить новый срок. Действует прежний таймер"
+            lastReason = operationNotice
+            return false
         }
-        SessionStore.save(session)
+        session = updated
+        operationNotice = nil
         deadlineAt = until
         remaining = until.timeIntervalSinceNow
         if absoluteHint { showAbsoluteDeadline = true }
+        return true
     }
 
     private func confirmLowBatteryIfNeeded() -> Bool {
@@ -646,7 +719,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     }
 
     private func refreshSessionFromDisk() {
-        let disk = SessionStore.load()
+        guard let disk = SessionStore.loadChecked(missingAsEmpty: !session.owned) else { return }
         if disk.owned, disk.pid != getpid(), SessionStore.ownerAlive(disk) {
             // Сессией владеет другой живой экземпляр: мы наблюдатель, диск не переписываем.
             session.owned = false

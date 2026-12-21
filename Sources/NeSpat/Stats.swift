@@ -65,6 +65,11 @@ final class StatsSampler: @unchecked Sendable {
     private var prevTicks: (load: UInt64, idle: UInt64)?
     private let totalMemory: UInt64
     private let pageSize: UInt64
+    private let hostPort = mach_host_self()
+
+    deinit {
+        mach_port_deallocate(mach_task_self_, hostPort)
+    }
 
     init() {
         var size = MemoryLayout<UInt64>.size
@@ -96,7 +101,7 @@ final class StatsSampler: @unchecked Sendable {
         var numCpus: natural_t = 0
         var info: processor_info_array_t?
         var count: mach_msg_type_number_t = 0
-        let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCpus, &info, &count)
+        let kr = host_processor_info(hostPort, PROCESSOR_CPU_LOAD_INFO, &numCpus, &info, &count)
         guard kr == KERN_SUCCESS, let info else { return nil }
         defer {
             vm_deallocate(
@@ -132,7 +137,7 @@ final class StatsSampler: @unchecked Sendable {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                host_statistics64(hostPort, HOST_VM_INFO64, $0, &count)
             }
         }
         guard kr == KERN_SUCCESS else { return (0, totalMemory) }

@@ -37,7 +37,7 @@ extension Session: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // Старые session.json без новых полей не должны сбрасывать всю сессию.
-        owned = try c.decodeIfPresent(Bool.self, forKey: .owned) ?? false
+        owned = try c.decode(Bool.self, forKey: .owned)
         until = try c.decodeIfPresent(Date.self, forKey: .until)
         durationID = try c.decodeIfPresent(String.self, forKey: .durationID)
         lastReason = try c.decodeIfPresent(String.self, forKey: .lastReason)
@@ -65,22 +65,34 @@ extension Session: Codable {
 }
 
 enum SessionStore {
-    static func load() -> Session {
-        guard let data = try? Data(contentsOf: Paths.sessionFile),
-              var s = try? JSONDecoder().decode(Session.self, from: data) else { return Session() }
+    static func load() -> Session { loadChecked() ?? Session() }
+
+    /// nil means unreadable/corrupt, not an empty or finished session.
+    static func loadChecked(missingAsEmpty: Bool = true) -> Session? {
+        var s: Session
+        do {
+            s = try JSONDecoder().decode(Session.self, from: Data(contentsOf: Paths.sessionFile))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return missingAsEmpty ? Session() : nil
+        } catch {
+            return nil
+        }
         // Убрать устаревшие фразы про конец таймера из прошлых версий.
         if let reason = s.lastReason,
            reason.contains("таймер") || reason.hasPrefix("Сон возвращён: таймер") {
             s.lastReason = nil
-            save(s)
         }
         return s
     }
 
-    static func save(_ s: Session) {
-        Paths.ensureDir(Paths.supportDir)
-        if let data = try? JSONEncoder().encode(s) {
-            try? data.write(to: Paths.sessionFile, options: .atomic)
+    @discardableResult
+    static func save(_ s: Session) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: Paths.supportDir, withIntermediateDirectories: true)
+            try JSONEncoder().encode(s).write(to: Paths.sessionFile, options: .atomic)
+            return true
+        } catch {
+            return false
         }
     }
 
