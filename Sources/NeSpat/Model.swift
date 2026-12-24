@@ -55,6 +55,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
     @Published var sudoersInstalled = false
     @Published var watchdogInstalled = false
     @Published var timerWarnEnabled = Prefs.timerWarnEnabled
+    @Published var keepExternalDisplayAwake = Prefs.keepExternalDisplayAwake
     /// После удачного включения/продления в этом открытии панели: «До …», иначе «Осталось …».
     @Published var showAbsoluteDeadline = false
 
@@ -80,6 +81,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         sudoersInstalled = SudoersRights.isInstalled
         refreshWatchdogStatus()
         timerWarnEnabled = Prefs.timerWarnEnabled
+        keepExternalDisplayAwake = Prefs.keepExternalDisplayAwake
         // Без нашей сессии замер крышки в UI не показываем. На диск пишем только если
         // никто не владеет файлом: иначе вторая копия затрет живую сессию.
         if session.owned {
@@ -101,6 +103,10 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         loadDurationFromSession()
         if timerWarnEnabled {
             Notices.requestAuthorizationIfNeeded()
+        }
+        LidWindowKeeper.shared.start()
+        if keepExternalDisplayAwake {
+            LidWindowKeeper.shared.requestAccessIfNeeded()
         }
         tick()
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
@@ -224,6 +230,20 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         }
     }
 
+    func setKeepExternalDisplayAwake(_ on: Bool) {
+        keepExternalDisplayAwake = on
+        Prefs.keepExternalDisplayAwake = on
+        if on {
+            LidWindowKeeper.shared.requestAccessIfNeeded()
+        }
+    }
+
+    /// Гасить экраны при закрытой крышке, кроме случая: галочка включена и внешний монитор на месте.
+    private func blankDisplaysOnLidClose() {
+        if keepExternalDisplayAwake, PowerInfo.hasExternalDisplay() { return }
+        SleepControl.displaysleepnow()
+    }
+
     private func refreshWatchdogStatus() {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let registered = WatchdogAgent.isInstalled
@@ -269,7 +289,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
             fresh.memUsedBytes = sample.memUsedBytes
             fresh.memTotalBytes = sample.memTotalBytes
         }
-        sample = fresh
+        if sample != fresh { sample = fresh }
 
         let state = PowerInfo.sleepState()
         refreshSessionFromDisk()
@@ -376,7 +396,7 @@ final class AppModel: ObservableObject, @unchecked Sendable {
                 // Только что закрыли (или старт с уже закрытой крышкой).
                 beginLidAwake()
                 if sleepDisabled {
-                    SleepControl.displaysleepnow()
+                    blankDisplaysOnLidClose()
                 }
             } else if session.lidClosedAt != nil {
                 pulseLidHeartbeat()
@@ -495,7 +515,9 @@ final class AppModel: ObservableObject, @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let outcome = SleepControl.setSleepDisabled(disable, allowPrompt: allowPrompt)
             if disable, outcome == .confirmed, PowerInfo.lidClosed() == true {
-                SleepControl.displaysleepnow()
+                DispatchQueue.main.async { [weak self] in
+                    self?.blankDisplaysOnLidClose()
+                }
             }
             DispatchQueue.main.async {
                 guard let self else { return }

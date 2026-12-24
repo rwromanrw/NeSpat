@@ -1,3 +1,5 @@
+import AppKit
+import CoreGraphics
 import Foundation
 import IOKit
 
@@ -20,6 +22,17 @@ enum PowerInfo {
         if let b = value as? Bool { return b ? .disabled : .enabled }
         if let n = value as? Int { return n != 0 ? .disabled : .enabled }
         return .unknown
+    }
+
+    /// Есть ли внешний экран, не встроенный в ноутбук.
+    static func hasExternalDisplay() -> Bool {
+        for screen in NSScreen.screens {
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                continue
+            }
+            if CGDisplayIsBuiltin(number.uint32Value) == 0 { return true }
+        }
+        return false
     }
 
     /// Крышка закрыта? nil, если свойство недоступно.

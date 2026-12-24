@@ -4,6 +4,7 @@ import Foundation
 
 enum Prefs {
     private static let timerWarnKey = "timerWarnEnabled"
+    private static let keepExternalDisplayKey = "keepExternalDisplayAwake"
 
     /// Уведомление за 5 минут до конца таймера. По умолчанию включено.
     static var timerWarnEnabled: Bool {
@@ -12,6 +13,12 @@ enum Prefs {
             return UserDefaults.standard.bool(forKey: timerWarnKey)
         }
         set { UserDefaults.standard.set(newValue, forKey: timerWarnKey) }
+    }
+
+    /// Не гасить внешний монитор при закрытой крышке. По умолчанию выключено.
+    static var keepExternalDisplayAwake: Bool {
+        get { UserDefaults.standard.bool(forKey: keepExternalDisplayKey) }
+        set { UserDefaults.standard.set(newValue, forKey: keepExternalDisplayKey) }
     }
 }
 

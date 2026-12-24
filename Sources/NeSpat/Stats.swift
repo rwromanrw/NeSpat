@@ -52,7 +52,7 @@ struct BatteryReading {
 }
 
 final class StatsSampler: @unchecked Sendable {
-    struct Sample {
+    struct Sample: Equatable {
         var cpuPercent: Double?
         var memUsedBytes: UInt64 = 0
         var memTotalBytes: UInt64 = 0

@@ -5,7 +5,7 @@ let package = Package(
     name: "NeSpat",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/orchetect/MenuBarExtraAccess", from: "1.2.2")
+        .package(path: "Vendor/MenuBarExtraAccess")
     ],
     targets: [
         .executableTarget(

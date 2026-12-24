@@ -7,7 +7,6 @@ import SwiftUI
 struct NeSpatApp: App {
     @StateObject private var model: AppModel
     @State private var isMenuPresented = false
-    @State private var statusItem: NSStatusItem?
 
     init() {
         let testTimer = CommandLine.arguments.contains("--test-timer")
@@ -16,7 +15,7 @@ struct NeSpatApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            PanelView(model: model)
+            PanelView(model: model, panelOpen: isMenuPresented)
         } label: {
             // MenuBarExtra снимает SwiftUI-цвет с SF Symbol → цветная NSImage (не template).
             HStack(spacing: 4) {
@@ -44,7 +43,6 @@ struct NeSpatApp: App {
             let autosaveName = NSStatusItem.AutosaveName(name)
             if item.autosaveName != autosaveName { item.autosaveName = autosaveName }
             if !item.isVisible { item.isVisible = true }
-            if statusItem !== item { statusItem = item }
         }
         .menuBarExtraStyle(.window)
         .onChange(of: isMenuPresented) { _, open in
@@ -104,6 +102,7 @@ enum MenuBarCup {
 
 struct PanelView: View {
     @ObservedObject var model: AppModel
+    var panelOpen: Bool
     @State private var showSettings = false
     @State private var openHelp: SettingsHelp?
 
@@ -115,7 +114,7 @@ struct PanelView: View {
     private let chipHeight: CGFloat = 28
 
     private enum SettingsHelp: String, Identifiable {
-        case timerWarn, watchdog, rights
+        case timerWarn, watchdog, rights, externalDisplay
         var id: String { rawValue }
 
         var text: String {
@@ -126,6 +125,8 @@ struct PanelView: View {
                 return "Страховка: если приложение упало, а режим еще включен, сторож вернет обычный сон. Это не автозапуск приложения. В объектах входа macOS может появиться вторая строка NeSpat."
             case .rights:
                 return "Один раз пароль администратора. Дальше включение и выключение режима без диалога. Правило только для команды pmset disablesleep."
+            case .externalDisplay:
+                return "Если галочка включена и подключен внешний монитор, при закрытии крышки картинка на нем остается. Окна с экрана ноутбука сворачиваются и не переезжают на HDMI. Для этого macOS один раз попросит Универсальный доступ. Если монитора нет, экраны гаснут как раньше. По умолчанию выключено."
             }
         }
     }
@@ -141,6 +142,13 @@ struct PanelView: View {
         .padding(.vertical, 12)
         .frame(width: 320)
         .font(bodyFont)
+        .onChange(of: panelOpen) { _, open in
+            // Окно MenuBarExtra не уничтожается при закрытии, поэтому экран настроек иначе остается.
+            if !open {
+                showSettings = false
+                openHelp = nil
+            }
+        }
     }
 
     private var mainScreen: some View {
@@ -539,6 +547,15 @@ struct PanelView: View {
             .tint(.accentColor)
 
             settingsToggleRow(
+                title: "Не гасить внешний монитор при закрытой крышке",
+                isOn: Binding(
+                    get: { model.keepExternalDisplayAwake },
+                    set: { model.setKeepExternalDisplayAwake($0) }
+                ),
+                help: .externalDisplay
+            )
+
+            settingsToggleRow(
                 title: "Уведомление за 5 минут",
                 isOn: Binding(
                     get: { model.timerWarnEnabled },
@@ -598,7 +615,10 @@ struct PanelView: View {
 
     private func settingsToggleRow(title: String, isOn: Binding<Bool>, help: SettingsHelp) -> some View {
         HStack(alignment: .center, spacing: 6) {
-            Toggle(title, isOn: isOn)
+            Toggle(isOn: isOn) {
+                Text(title)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
                 .font(bodyFont)
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
